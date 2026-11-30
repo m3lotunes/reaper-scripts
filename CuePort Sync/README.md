@@ -33,11 +33,26 @@ it twice to remove.
   typed: an arrow glyph lands in whatever font the platform picks for it.
 - **Send a render straight to CuePort** — a button in the production view opens
   a page with the two things you actually choose (bounds, and whether the source
-  is the master mix, the selected tracks through it, or stems), and two ways out
-  at the bottom: render one now, or take a file that is already there. What it
-  becomes is written at the top before anything happens — `Love in the Dark →
-  Mix Master v4`. Every upload is a **new version**; nothing is ever replaced,
-  exactly as in the browser.
+  is the master mix, the selected tracks through it, or stems), and one button
+  that does the whole thing: **Render & upload as Mix & Master v4** renders the
+  project and sends the file straight after. Two quieter buttons beside it are
+  the other ways: **Render** makes the file and stops so you can look at it
+  first (the big button then reads **Upload as …**), **Choose a file…** takes
+  one that is already there. If the check of a fresh render has something to
+  say (a mono file, say), the one-press way stops before sending and shows it.
+  What it becomes is written at the top before anything happens — `Love in the
+  Dark → Mix Master v4`. Once it is up the card says so — `Sent as Mix & Master
+  v4 · the artist has been told.` — and its big button becomes **Back to the
+  production**, where the new version is already open. **Upload new version**
+  later starts a fresh page. Every upload is a **new version**; nothing is ever
+  replaced, exactly as in the browser.
+  **A note for the artist.** With "Tell the artist" on, the big button first
+  opens a small window (before the render, when it renders first), "Note for this version (optional)": a few lines such as
+  "vocals louder, bass adjusted" (up to 500 characters, empty is fine). The note
+  goes up with the version, stands in the mail and next to the version in
+  CuePort. With the mail off there is no window. Needs a CuePort that keeps
+  version notes; against an older one the button sends straight away. A long
+  line in the field is shown wrapped under it as you type.
   **A dropped connection does not lose the upload.** If the network goes away
   halfway (a laptop waking from sleep, Wi-Fi rejoining, a VPN reconnecting), the
   step that failed waits and tries again on its own for about a minute; the
@@ -64,8 +79,9 @@ it twice to remove.
   something drawn in it rather than an empty one. Whether the artist is told at
   all is a switch on the page: CuePort sends no mail for a new version by
   itself, and from the DAW nothing would reach them otherwise.
-- **Cover art** — the artwork a production carries in CuePort, shown as a tile
-  in the picker list and large in the corner of the production header, with the
+- **Cover art** — the artwork a production carries in CuePort, shown
+  large in the corner of the production header (the picker list is titles
+  only), with the
   loudness figures to its left. It is drawn rounded and sits on a soft shadow,
   so it reads as lifted off the card rather than pasted onto it. A production
   without one gets the CuePort music glyph, drawn rather than loaded, so it
@@ -80,8 +96,11 @@ it twice to remove.
   same byte count is indistinguishable to that hash. Signing out clears the
   cache if you ever hit it.) On Windows the download still blocks for its
   duration; see *Under the hood*.
-- **Project markers** carrying a uniform color so you can spot CuePort markers
-  at a glance. Your own markers stay untouched. They exist while the script
+- **Project markers** in the color of who wrote the comment -- amber for the
+  artist, violet for the studio, blue for a label, cyan for a guest, the same
+  colors as the pins and the CuePort portals (the lighter shades on a light
+  REAPER theme). Markers from an older version of the script, all one purple,
+  are still recognized and replaced. Your own markers stay untouched. They exist while the script
   does: quitting takes them back off the ruler, and starting it again on a
   bound project puts them straight back — the comments they are made from are
   cached in the project itself, so that costs no request.
@@ -215,17 +234,17 @@ it twice to remove.
   one of them — the newest mixmaster — and offered no way to any other, so
   checking a note left on the instrumental meant going to the browser for it.
 
-  The two questions are asked in the order you would ask them. **In the picker**
-  each production shows the kinds it holds — *Instrumental*, *Mix Master* —
-  as pills you can press: press one and that is what opens, rather than the mix
-  that used to open no matter what was in there. Pressing the row itself opens
-  the newest mix, as before. **In the production card**, above the waveform,
+  **In the picker** a row is the song's title and nothing else; a click opens
+  it on the track that is handed over (the newest version of it), or on
+  whatever there is when that track is still empty. **In the production card**, above the waveform,
   both kinds are always shown as a switch — it is what says which kind you are
   looking at, so it is there even when there is only one, and the kind a
   production has nothing of is dim and cannot be pressed. Under it, the versions
   of the open kind as a row of pills with the open one filled in. Everything
   reads left to right the way it was made: *Instrumental* before *Mix Master*,
-  `v1 v2 v3` oldest first. The pills wrap onto another line rather than running
+  `v1 v2 v3` oldest first. Under them, when CuePort sends it, the studio's
+  note on the open version and a small badge for each approval ("Approved by
+  Lina"). The pills wrap onto another line rather than running
   past the card edge, and what the studio called the open version is a dim line
   underneath. Your choice is remembered per project — two `.rpp` files bound to
   the same production may well be working on different versions of it.
@@ -233,7 +252,7 @@ it twice to remove.
   **The studio's own tracks.** A studio can set up its own run for a production
   in CuePort, with tracks such as *Arrangement*, *Mix* and *Master*. The script
   takes that run from CuePort: the tracks in the studio's order and under its
-  names, in the picker, above the waveform and on the upload page, where a new
+  names, above the waveform and on the upload page, where a new
   version goes to the track that is handed over unless you pick another. A
   track the studio has taken out of the run but that already has versions is
   still offered. When there are more tracks than fit beside each other, the
@@ -389,6 +408,46 @@ it twice to remove.
   manages this copy, by replacing the file when it does not, and either way the
   script restarts itself into the new version. Switchable off in Settings.
 
+- **Mixes** (needs a CuePort that knows mixes) -- a song can have further mixes
+  (Extended Mix, Radio Edit ...). Each one stands as a track of its own right
+  behind the handed-over track: in the player's track switch, with its own
+  versions and comments, and on the upload page, where you pick it like any
+  track. In an album session, a song whose album holds another of its mixes
+  renders into that mix when you render the handed-over track. **Mixes from
+  regions** on the upload page renders all mixes of a song in one go: one region
+  per mix, named like the mix ("Original" or "Original Mix" for the first one),
+  each rendered like a time selection over its bounds and uploaded as a new
+  version of that mix. A region whose name the song has no mix for yet can
+  become one with **Create mix**.
+
+- **Album session** (needs a CuePort that knows albums) -- one project for a
+  whole album or EP, one region per song. In the picker an album or EP stands
+  under its main artist, above that artist's other songs: open it to see its
+  songs in album order (each can still be opened on its own) and **Open the
+  album session**. A search finds albums by title and by any of their songs. The album card
+  over the player lists every song with where its region starts; click one and
+  the edit cursor jumps to it and the player opens it. One button, **Sync
+  album**, fetches the comments of every song. The script suggests which region is which song by name
+  (a track number in front, as in "02 Night Drive", is ignored); the rest you
+  assign in a table, or turn a region into a new song of the album. The
+  assignment sticks to the region itself, so renaming or moving it does no
+  harm. Keep your songs in a ruler lane of their own (REAPER 7's ruler lanes)
+  and verses or choruses in another: when regions sit in more than one lane,
+  the regions card offers **Ruler lane**, and only the regions of the chosen
+  lane are listed, suggested, get markers and are rendered. A lane whose name
+  contains "render" is picked for you; the choice is kept in the project. The
+  player shows the song whose region holds the edit cursor, and the
+  comment markers of every song sit on the ruler, each from the start of its
+  region. **Render album** renders the chosen songs region by region (like a
+  time selection over each region, no tail), checks every file and sends each
+  one up as a new version of its song; the artist gets one mail for the whole
+  album when "Tell the artist" is on, with one optional note for the whole album
+  at the top of it. Cancel stops between songs; your render
+  settings and your time selection are put back afterwards. Every render from
+  the script goes through the master mix, whatever the render dialog last
+  held: a render matrix, selected items or razor edits there do not take over
+  (and are back in the dialog afterwards).
+
 ## Requirements
 
 | Extension | Required? | Install |
@@ -414,7 +473,11 @@ used.
    browser approval**, for a studio whose plugin has not updated yet.)
 3. Pick a production from the list. The choice is stored inside the open
    `.rpp` so the next Reaper launch with that file remembers the binding.
-4. Click **Sync comments**. CuePort markers appear on the ruler.
+4. The comments of the open version come in by themselves: while the window
+   is on screen the script asks CuePort again every 45 seconds, in the
+   background, so a comment written in the browser lands on the ruler without
+   a click. **Sync comments**, now a quiet button, is still there for "now". In an album session it
+   is the song under the edit cursor.
 5. Hover a marker to read the full comment. Click the floating pill for
    quick actions at any time.
 
@@ -626,19 +689,19 @@ Going over the cap is not a subtle failure: Reaper refuses to load the script
 with `too many local variables`. Current usage is 111 of 200 — count the
 top-level `local`s yourself rather than trusting that number, it ages.
 
-Fourteen checks, all quick and all worth running after any edit. They live in the
+Fifteen checks, all quick and all worth running after any edit. They live in the
 development repo, run on every push there, and a release goes out through a
 script that refuses to publish unless every one of them is green:
 
 ```sh
 luacheck "CuePort Sync/cueport_sync.lua"   # 0 warnings is the baseline
-lua5.4 test/test-ab-lifecycle.lua       # 339 assertions on the A/B, version, comment, marker, artwork and logout lifecycles
+lua5.4 test/test-ab-lifecycle.lua       # 375 assertions on the A/B, version, comment, marker, artwork and logout lifecycles
 lua5.4 test/test-visibility.lua         # 25 assertions: never running-but-unreachable, the startup switch, the window after a restart
 lua5.4 test/test-docking.lua            # 48 assertions: dock state, the control, window sizing, no title bar
-lua5.4 test/test-ui-balance.lua         # 4760 assertions: every screen leaves ImGui's stacks clean
-lua5.4 test/test-narrow.lua             # 52 assertions: nothing is wider than the window
+lua5.4 test/test-ui-balance.lua         # 7866 assertions: every screen leaves ImGui's stacks clean
+lua5.4 test/test-narrow.lua             # 83 assertions: nothing is wider than the window
 lua5.4 test/test-update.lua             # 119 assertions: version compare, the three pre-replace checks, both install routes, restart
-lua5.4 test/test-render.lua             # 267 assertions: the render pass, the settings borrowed and put back, the upload page, a dropped connection
+lua5.4 test/test-render.lua             # 304 assertions: the render pass, the settings borrowed and put back, the upload page, render & upload in one press, a dropped connection
 lua5.4 test/test-render-probe.lua       # 39 assertions: the render probe reads without changing anything
 lua5.4 test/test-peaks-probe.lua        # 25 assertions: the peaks probe, and that it removes the track it needs
 lua5.4 test/test-probe-enums.lua        # 26 assertions: the enum probe writes nothing at all
@@ -646,6 +709,7 @@ lua5.4 test/test-probe-trackmanager.lua # 51 assertions: the track-manager probe
 lua5.4 test/test-url-safety.lua         # 52 assertions: what reaches the shell, and where the temporary files live
 lua5.4 test/test-windows-curl.lua       # 14 assertions: real curl, a real config file (runs on POSIX too)
 lua5.4 test/test-pairing-claim.lua      # 13 assertions: code pairing — the claim call, token stored, screen, error path
+lua5.4 test/test-album-session.lua      # 198 assertions: the album session -- regions to songs, ruler lanes, markers of every song, the render loop, comments that come by themselves
 ```
 
 `test-url-safety.lua` covers the seam where this script talks to the operating
@@ -725,7 +789,7 @@ touched. The same list is on the script's own **About** screen.
 
 | What | When |
 |---|---|
-| Project markers `CP @author: time`, one per comment thread | **Sync comments** — the previous set is removed and the current one written, so switching version replaces them with that version's; nothing at all if you switched them off in Settings |
+| Project markers `CP @author: time`, one per comment thread | **Sync comments**, and the quiet look every 45 s when something changed (never when the answer is the same, so no undo points pile up) — the previous set is removed and the current one written, so switching version replaces them with that version's; nothing at all if you switched them off in Settings |
 | A marker `CP: Render start` where the open version begins | on sync, only when the version's start is known, unless you switched it off in Settings |
 | The project time offset (your ruler's 0:00) | set to the open version's start when it is known, unless you switched **Ruler 0:00 at version start** off; your own value is kept in the project's extension data and put back when you switch it off, log out or open a version without a known start. One undo step each time |
 | A track `CuePort A/B`, hidden from the track panel and mixer, with one item and a hardware-output send | while the A/B reference is loaded |
@@ -752,7 +816,8 @@ catches up the second call stops happening and the badge goes back to
 
 Nothing from your project is uploaded unless you press the upload button, and
 then it is the one rendered file, its length and its waveform. What leaves the machine is a device
-token, the id of the production you picked and the version you are looking at;
+token, the id of the production you picked and the version you are looking at
+(on Sync comments, and by itself every 45 seconds while the window is on screen);
 what comes back is the comment list, the list of versions, the waveform, the
 track length and, for A/B, the audio of that version. The two things the script
 sends are a reply you typed yourself, when you press Send, and the id of a reply

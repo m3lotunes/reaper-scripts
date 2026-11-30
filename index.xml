@@ -15,13 +15,16 @@ Reaper integration for CuePort. The comments on a production, the artist's and t
 - Production picker grouped by artist, with cover art and an inline search\par
 - Waveform of the active version with the comments pinned on it, click or drag to move the DAW cursor\par
 - Comment list beside it or below the production: the whole thread, artist and studio, replies indented\par
+- New comments come in by themselves while the window is open, no click needed\par
 - Amber for the artist, violet for the studio, blue for a label, cyan for a guest, on the pins and the timestamps\par
 - The production's own tracks, in the studio's order and under their names\par
 - Reply to a comment from the DAW, and delete a reply you sent\par
 - Project markers for the comments, optional, and a marker where the open version begins\par
 - Every version remembers where it begins in the project, and the ruler's 0:00 follows it\par
 - A/B compare against the uploaded version, routed past the master so the finished bounce stays uncolored\par
-- Render straight from Reaper and send it back as a new version, without the browser\par
+- Render straight from Reaper and send it back as a new version in one press, without the browser\par
+- Album sessions: one project for a whole album or EP, one region per song, rendered and sent in one go\par
+- Mixes such as an Extended Mix or Radio Edit as tracks of their own, rendered from named regions\par
 - The render settings are borrowed for the one pass and put back byte for byte afterwards\par
 - The finished render is shown to you first, with its length, its waveform and anything that looks off\par
 - Light and dark like the studio portal, or following Reaper's theme, in the portal's nine brand colors\par
@@ -43,7 +46,7 @@ Reaper integration for CuePort. The comments on a production, the artist's and t
 2. Open the Reaper Actions list and run \b cueport_sync.lua\b0 .\par
 3. Open CuePort in your browser, generate a pairing code, and type it into the plugin.\par
 4. Pick a production and bind it to the open .rpp.\par
-5. Click \b Sync comments\b0 . Done.\par
+5. The comments come in by themselves; \b Sync comments\b0  fetches them right now.\par
 \par
 \b Time alignment\b0\par
 Every version remembers where it begins in your project, stored in CuePort. A render sent from the script brings it along; for a version uploaded in the browser, set it once from the edit cursor. The ruler's 0:00 follows the open version, so CuePort's comment times are your ruler's times; turn that off in Settings and your own Project start time comes back.\par
@@ -52,46 +55,39 @@ MIT licensed. The full text, the third-party notices and a list of everything th
 }</description>
         <link rel="website">https://cueport.app</link>
       </metadata>
-      <version name="1.39.1" author="CuePort" time="2026-11-17T17:41:21Z">
+      <version name="1.40.0" author="CuePort" time="2026-11-30T00:00:00Z">
         <changelog><![CDATA[
-CuePort Sync 1.39.1
+CuePort Sync 1.40.0
 
 Only one version is listed here, and it is the one that is really on the server. Older builds are not kept, so listing them would offer downloads that cannot be delivered.
 
-FIXED IN 1.39.1
+WHAT CHANGED IN 1.40.0
 
-In light mode the menu opened as a dark panel. It now follows the theme.
+1. Album sessions.
+- Bind one project to a whole album or EP. Each song is a region on the ruler; the script matches regions to songs and keeps the match even when you rename or move a region.
+- Render the whole album in one go: region by region, each song uploaded as its own new version, starting where its region starts. One note and, if you want, one email for the whole album.
+- Cancel at any time; songs already sent stay sent. A region without a song can become a new song of the album.
+- Pick the ruler lane the album reads its regions from, so working regions on another lane stay out of it.
+- The comments of every song land on the ruler at their song's position.
 
-WHAT CHANGED IN 1.39.0
+2. Mixes.
+- Further mixes of a song (Extended Mix, Radio Edit ...) stand as tracks of their own, right after the delivery track, in the player and on the upload page.
+- Mixes from regions: name one region per mix and the script renders all of them and uploads each into its mix. A region with a new name can become a new mix.
+- In an album session, a song whose album uses another of its mixes renders into that mix.
 
-1. Light, dark or auto, in the studio's colors.
-- New in Settings, Appearance: Light, Dark or Auto. Auto follows the brightness of your Reaper theme.
-- Pick one of the nine brand colors of the CuePort studio portal (CuePort, Blue, Teal, Green, Orange, Red, Pink, Gold, Graphite). The whole window follows it: buttons, switches and the background gradient.
-- Dark with CuePort looks exactly as before.
+3. Render and upload in one press.
+"Render & upload" renders and sends in one step. A warning about the render stops before anything is sent. When the upload is done, "Back to the production" takes you there; the button also sits at the top of the upload page.
 
-2. Comments are colored by who wrote them, as in the portals.
-Amber for the artist, violet for the studio, cyan for a guest, blue for a label, on the pins and on the timestamps.
+4. Comments come in by themselves.
+While the window is open, new comments arrive about every 45 seconds without a click, and nothing in your project changes unless something new came in. The ruler markers use the colors of who wrote them. The status line says how many comments there are and how many are new.
 
-3. The production's own tracks.
-If the studio set up its own tracks for a production, the script shows exactly those, in the studio's order and under their names. A track that is planned but has no version yet stays visible and dimmed. Uploading a render suggests the track that is open in the player, otherwise the production's delivery track. With an older server the script shows Instrumental and Mix Master as before.
+5. More about each version.
+The version's note and its approvals are shown under the version. Albums appear under their main artist in the production picker.
 
-4. Reaper's shortcuts keep working after a click in the window.
-Until now a click into the script kept the keyboard, and Reaper's shortcuts did nothing until you clicked back into Reaper. Now the keyboard goes back to Reaper right after a click, unless you are typing into a field. Needs JS_ReaScriptAPI; without it only the space bar (play and stop) is passed on. Switch in Settings, Window: Shortcuts go to Reaper, on by default.
+FIXED IN 1.40.0
 
-5. A dropped connection no longer stops the script.
-After a longer pause, a laptop waking up or a network change, the first request could fail with "the host could not be resolved". Requests that never reached the server are now retried a few times. An upload pauses instead of giving up, keeps the parts already sent and carries on with Try again. The error message says in plain words what went wrong.
-
-6. Smaller things.
-- A reply you may not delete (a label's reply, unless you are an admin) no longer shows the delete cross.
-- A failed delete or reply shows its full reason under the COMMENTS heading instead of a cut-off line.
-- A broken cover image shows the placeholder instead of stopping the script.
-- The comment list below the production fills the docker down to its end.
-- Narrow dockers wrap labels instead of cutting them off.
-- The background gradient is smooth instead of banded.
-- The file name of an upload never contains characters Windows, macOS or Linux reject.
-
-Earlier releases: see the repository history.
-        ]]></changelog>
+A render could come out as a different selection than the one the script asked for when the project's Region Render Matrix or item settings were left over from a manual render. The script now clears every source flag for its own pass and puts your settings back byte for byte afterwards.
+]]></changelog>
         <source main="main">https://raw.githubusercontent.com/m3lotunes/reaper-scripts/main/CuePort%20Sync/cueport_sync.lua</source>
         <source file="LICENSE">https://raw.githubusercontent.com/m3lotunes/reaper-scripts/main/LICENSE</source>
         <source file="cueport_icon.png">https://raw.githubusercontent.com/m3lotunes/reaper-scripts/main/CuePort%20Sync/cueport_icon.png</source>

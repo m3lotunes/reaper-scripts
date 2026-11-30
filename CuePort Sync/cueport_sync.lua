@@ -1,5 +1,5 @@
 -- @description CuePort Sync
--- @version 1.39.1
+-- @version 1.40.0
 -- @author CuePort
 -- @website https://cueport.app
 -- @about
@@ -88,7 +88,7 @@
 
 local K = {}
 
-K.VERSION            = '1.39.1'
+K.VERSION            = '1.40.0'
 -- CuePort's own API address. Until v1.38 the script talked to the older
 -- workers.dev address of the same service; that one stays up for copies of the
 -- script that have not updated yet, so nobody is cut off by this change.
@@ -1042,6 +1042,9 @@ local function apiProductions()
   end)
   if not resp then return nil, err end
   apiNoteFeatures(resp)
+  -- Albums and EPs, from a worker that says it has them. Kept beside the list,
+  -- whose songs they point at by id.
+  state.alben = (state.apiFeatures['alben'] and type(resp.alben) == 'table') and resp.alben or nil
   -- The studio's name comes back with every sync now, not only with the
   -- pairing. Devices paired before the header showed it have nothing stored,
   -- and a studio that renames itself would otherwise keep the old name for
@@ -1147,6 +1150,9 @@ end
 K.CP_MARKER_NAME_PREFIX = 'CP '
 
 local function cpMarkerColor()
+  -- The one purple every comment marker had until 2026-11-24 (now they carry
+  -- the colour of who spoke, Markers.color): still recognised as ours, so a
+  -- project saved with an older version is cleaned up like any other.
   -- Combine RGB purple with the "custom color" flag Reaper expects
   local rgb = r.ColorToNative(0x7B, 0x45, 0xC8)
   return rgb | 0x1000000
@@ -1170,18 +1176,77 @@ end
 -- a load error, not a warning, and it was reached the moment this file grew one
 -- more helper.
 local Markers = {}
+-- The album session (one project = a whole album or EP, one region per song).
+-- Declared up here because the marker and sync paths below hand over to it when
+-- a project is bound to an album; its functions are defined near the loop.
+local Alb = {}
 
--- Enumerate all markers that belong to us (by uniform color + name prefix).
+-- The comment markers on the ruler in the colour of who spoke, the same roles
+-- as the pins and the portals (artist amber, studio violet, guest cyan, label
+-- blue; the founder's choice of 2026-11-24 after the run in REAPER -- until
+-- then every marker was one purple). The ruler is REAPER's, not this window's,
+-- so the shade follows REAPER's own theme: the portals' dark values on a dark
+-- timeline, their light values on a light one. Fixed here rather than read from
+-- CP_COLORS, which follows the window's theme and is declared further down.
+K.MARKER_ROLE_RGB = {
+  dark  = { artist = { 0xFB, 0xBF, 0x24 }, studio = { 0x8B, 0x5C, 0xF6 },
+            guest  = { 0x06, 0xB6, 0xD4 }, label  = { 0x60, 0xA5, 0xFA } },
+  light = { artist = { 0xB4, 0x53, 0x09 }, studio = { 0x5B, 0x21, 0xB6 },
+            guest  = { 0x08, 0x91, 0xB2 }, label  = { 0x25, 0x63, 0xEB } },
+}
+
+-- Who wrote it, decided the way UI.commentTint decides it (label before guest
+-- before studio, artist otherwise -- a row from an old cache has no role).
+function Markers.role(c)
+  if c and c.author_type == 'label' then return 'label' end
+  if c and (c.author_type == 'guest' or c.is_guest == 1) then return 'guest' end
+  if c and c.is_studio == 1 then return 'studio' end
+  return 'artist'
+end
+
+-- Is REAPER's timeline light? Its own background colour decides, not the
+-- script's theme setting.
+function Markers.rulerLight()
+  if not r.GetThemeColor then return false end
+  local ok, c = pcall(r.GetThemeColor, 'col_tl_bg', 0)
+  if not ok or type(c) ~= 'number' or c < 0 then return false end
+  local rr, gg, bb
+  if r.ColorFromNative then
+    local ok2, a, b2, c2 = pcall(r.ColorFromNative, c)
+    if ok2 and a then rr, gg, bb = a, b2, c2 end
+  end
+  if not rr then rr, gg, bb = c & 0xFF, (c >> 8) & 0xFF, (c >> 16) & 0xFF end
+  return (0.299 * rr + 0.587 * gg + 0.114 * bb) > 140
+end
+
+function Markers.color(c, light)
+  if light == nil then light = Markers.rulerLight() end
+  local rgb = K.MARKER_ROLE_RGB[light and 'light' or 'dark'][Markers.role(c)]
+  return r.ColorToNative(rgb[1], rgb[2], rgb[3]) | 0x1000000
+end
+
+-- Every colour a marker of ours can carry: the eight role colours (a theme
+-- switch between placing and reading must not orphan a marker) and the one
+-- purple every marker had before -- a project saved with an older version.
+function Markers.ourColors()
+  local set = { [cpMarkerColor()] = true }
+  for _, shade in pairs(K.MARKER_ROLE_RGB) do
+    for _, rgb in pairs(shade) do set[r.ColorToNative(rgb[1], rgb[2], rgb[3]) | 0x1000000] = true end
+  end
+  return set
+end
+
+-- Enumerate all markers that belong to us (by our colours + name prefix).
 function Markers.enumerate()
   local list = {}
-  local expectedColor = cpMarkerColor()
+  local ours = Markers.ourColors()
   local i = 0
   while true do
     local retval, isrgn, pos, _, name, idx, color = r.EnumProjectMarkers3(0, i)
     if retval == 0 then break end
     if not isrgn
        and name and name:sub(1, #K.CP_MARKER_NAME_PREFIX) == K.CP_MARKER_NAME_PREFIX
-       and color == expectedColor
+       and ours[color]
     then
       list[#list+1] = { pos = pos, idx = idx, name = name }
     end
@@ -1393,6 +1458,10 @@ end
 -- start of the timeline (a positive offset, 1:00:00 in a film template) cannot
 -- be restored with the one action there is, so then the ruler is left alone.
 function Markers.applyRuler()
+  -- Not in an album project: there every song begins somewhere else, and a
+  -- ruler that jumped to the start of the song under the cursor would move on
+  -- every step through the album.
+  if Alb.active() then Markers.giveRulerBack(); return end
   local own = tonumber(getProjExt(K.RULER_OWN_KEY) or '')
   local vs = Markers.versionStart()
   if Markers.rulerFollows() and vs then
@@ -1484,7 +1553,8 @@ function Markers.placeStartMarker()
   -- Only where the start is actually known. Without one the comments go from
   -- the ruler's 0:00 as before, but a marker there read as "the script set my
   -- render start to 0:00" (reported from the device) -- it showed a guess.
-  local want = renderMarkerWanted() and Markers.versionStart() ~= nil
+  -- In an album project the regions already show where each song begins.
+  local want = renderMarkerWanted() and Markers.versionStart() ~= nil and not Alb.active()
   local pos = Markers.origin()
   -- Every marker of ours that is not where it should be goes; one that already
   -- is stays (a project from an older build keeps the one it has).
@@ -1547,7 +1617,7 @@ end
 -- by older script versions that did not store `markerPos`.
 local function findCachedCommentAtPos(pos)
   if not pos then return nil end
-  local list = loadCommentsCache()
+  local list = Alb.active() and Alb.hoverList() or loadCommentsCache()
   local best, bestD = nil, math.huge
   for _, c in ipairs(list) do
     local target = c.markerPos or c.timestamp
@@ -1588,6 +1658,9 @@ local function cleanupLegacyItems()
 end
 
 local function syncCommentsToMarkers(comments)
+  -- An album project places the markers of every song at once, each from the
+  -- start of its region; the one-song path below would wipe all but one.
+  if Alb.active() then return Alb.placeMarkers() end
   r.Undo_BeginBlock()
 
   -- Migrate off the legacy item-based approach (no-op if none exist)
@@ -1620,7 +1693,7 @@ local function syncCommentsToMarkers(comments)
   -- column read from it, and they are exactly what a user who turns the markers
   -- off is left with. Only the ruler stays clean.
   local wantMarkers = Markers.wanted()
-  local color = cpMarkerColor()
+  local light = Markers.rulerLight()
   local created = 0
   local validComments = {}
   for _, c in ipairs(comments) do
@@ -1633,7 +1706,7 @@ local function syncCommentsToMarkers(comments)
       if wantMarkers and c.timestamp ~= nil and not c.parent_id then
         local name = formatCueportMarkerName(c)
         local markerPos = c.timestamp - offset
-        r.AddProjectMarker2(0, false, markerPos, 0, name, -1, color)
+        r.AddProjectMarker2(0, false, markerPos, 0, name, -1, Markers.color(c, light))
         created = created + 1
       end
       validComments[#validComments+1] = c
@@ -1840,6 +1913,7 @@ local function logout()
   -- project can be reached from here -- another open tab keeps its own cache
   -- until it is opened and logged out from as well.
   pcall(Markers.remove)
+  pcall(Alb.forget)
   setProjExt(K.COMMENTS_CACHE_KEY, '')
   setProjExt(K.VERSION_START_KEY, '')
   -- His own Project start time back, if the ruler followed a version.
@@ -3134,10 +3208,16 @@ K.ACTION_RENDER_CLOSE = 42230  -- ... using the most recent render settings, aut
 
 -- Source selection inside RENDER_SETTINGS. Measured, not read off the docs:
 -- four probe runs on the user's machine gave 0 for master mix, 3 (bits 0+1)
--- for stems, 128 (bit 7) for selected tracks through the master. Every other
--- bit in that field is something we did not identify and therefore leave
--- exactly as we found it.
-K.RND_SRC_MASK    = 131
+-- for stems, 128 (bit 7) for selected tracks through the master.
+-- The mask also clears every other way of choosing WHAT is rendered: 8 (the
+-- region render matrix), 32 and 64 (selected media items, alone or through the
+-- master) and 4096 (razor edits) -- the same 0x10EB a render-preset loader
+-- clears. A mask of 131 left them standing, and with 8 left over from a matrix
+-- render of the producer's own, REAPER ignored our time selection, rendered his
+-- matrix regions on top of each other and named no target (measured in REAPER
+-- 7.84, 2026-11-25). The bits that only say HOW (embed metadata, second pass,
+-- ...) are left exactly as found; the matrix itself is never touched.
+K.RND_SRC_MASK    = 0x10EB
 K.RND_SRC_MASTER  = 0
 K.RND_SRC_STEMS   = 3
 K.RND_SRC_VIAMSTR = 128
@@ -3301,9 +3381,9 @@ function Rnd.apply(opts)
              opts.bounds == 'timesel' and K.RND_BOUNDS_TIMESEL or K.RND_BOUNDS_PROJECT)
 
 
-  -- Mask, do not overwrite: everything in RENDER_SETTINGS other than the three
-  -- source bits is something we did not identify on the probe runs, and a field
-  -- assigned outright would take those unknowns with it.
+  -- Mask, do not overwrite: everything in RENDER_SETTINGS other than the
+  -- source bits (K.RND_SRC_MASK) is the producer's, and a field assigned
+  -- outright would take it with it.
   local cur = Rnd.getNum('RENDER_SETTINGS') or 0
   local src = K.RND_SRC_MASTER
   if opts.source == 'stems' then src = K.RND_SRC_STEMS
@@ -3873,7 +3953,11 @@ function Up.complete(uploadId, fields)
   payload.duration = fields.duration
   payload.waveform = fields.waveform
   payload.notify   = fields.notify
+  -- The note for this version (UI.notizDialog); never on an album upload,
+  -- that one note goes to render-fertig once.
+  if fields.notiz and not fields.albumRenderId then payload.notiz = fields.notiz end
   payload.daw_start = fields.dawStart
+  payload.album_render_id = fields.albumRenderId
   local status, body, err = httpRequest('POST', Up.base() .. '/reaper/upload/complete',
     (function() local h = authHeaders(); h['Content-Type'] = 'application/json'; return h end)(),
     json.encode(payload), { maxTime = 120 })
@@ -3931,10 +4015,13 @@ function Up.begin(job)
     phase = 'start', path = job.path, size = size,
     productionId = job.productionId, trackType = job.trackType,
     title = job.title, label = job.label, notify = job.notify,
+    notiz = job.notiz,
     duration = job.duration, waveform = job.waveform,
     ext = (job.path:match('%.([%w]+)%s*$') or 'flac'):lower(),
     parts = {}, sent = 0, partSize = K.UP_PART_SIZE,
     keepRender = job.keepRender, dawStart = job.dawStart,
+    -- Set by an album render: no single mail for this upload, one for the album.
+    albumRenderId = job.albumRenderId,
   }
   return state.upload
 end
@@ -4085,7 +4172,9 @@ function Up.step()
       duration = u.duration,
       waveform = u.waveform,
       notify = u.notify,
+      notiz = u.notiz,
       dawStart = u.dawStart,
+      albumRenderId = u.albumRenderId,
     })
     if not res then
       if Up.netHold(u, 'Finishing the upload', false) then return end
@@ -4113,6 +4202,8 @@ end
 -- mixmaster), which is what clicking the row itself means.
 local function bindProduction(prod, trackType)
   AB.remove()  -- a previous production's reference must not linger
+  -- Picking one song leaves an album session: one project, one song again.
+  if Alb.active() then Alb.leave(true) end
   -- The upload choices belong to the production they were made for: which
   -- kind, which file, which warnings. Carrying them across would offer to send
   -- one production's bounce to another.
@@ -4248,13 +4339,23 @@ function Markers.followOffset(quiet)
   end
 end
 
-local function doSync()
+-- `given` is an answer that is already here: the quiet look in the background
+-- (Net.pollApply) fetched it detached and hands it over, so nothing blocks.
+local function doSync(given)
   if not state.boundProductionId or state.syncInProgress then return end
-  state.syncInProgress = true
-  state.syncStatus = 'Loading comments...'
-  local resp, err = apiComments(state.boundProductionId, state.selectedVersionId,
-                                state.pendingTrackType)
-  state.syncInProgress = false
+  -- An album project has one sync for everything (the founder's choice of
+  -- 2026-11-24: "Sync album" and "Sync comments" side by side was one button
+  -- too many): every assigned song, the one on screen first and in the version
+  -- it has open. One song per frame (Alb.tick).
+  if Alb.active() and not given then return Alb.syncAll(true) end
+  local resp, err = given, nil
+  if not given then
+    state.syncInProgress = true
+    state.syncStatus = 'Loading comments...'
+    resp, err = apiComments(state.boundProductionId, state.selectedVersionId,
+                            state.pendingTrackType)
+    state.syncInProgress = false
+  end
   if err == 'unauthorized' then
     state.errorMsg = 'Token is no longer valid — please reconnect.'
     logout()
@@ -4293,6 +4394,17 @@ local function doSync()
   -- against it. A worker that does not know the field sends nothing, and the
   -- version is then placed against the ruler as before (Markers.origin).
   Markers.setVersionStart(resp.version and resp.version.daw_start)
+  -- What is new since the last look, counted BEFORE the cache is rewritten --
+  -- and only against the same production and version: after a switch every
+  -- comment would otherwise read as new.
+  local fresh = nil
+  if state.waveformForId == state.boundProductionId and resp.version and resp.version.id
+     and resp.version.id == state.versionId then
+    local had = {}
+    for _, c in ipairs(loadCommentsCache()) do if c.id then had[c.id] = true end end
+    fresh = 0
+    for _, c in ipairs(comments) do if c.id and not had[c.id] then fresh = fresh + 1 end end
+  end
   local summary = syncCommentsToMarkers(comments)
   -- The reference, if one is loaded, belongs to this version and follows it.
   AB.reposition()
@@ -4340,8 +4452,6 @@ local function doSync()
     filename = state.versionFilename, versionId = state.versionId,
     metrics = state.metrics, versions = state.versions,
   })
-  local v = resp.version
-  local vLabel = v and (v.label or '?') or '?'
   local extra = ''
   if summary.legacyItemsRemoved and summary.legacyItemsRemoved > 0 then
     extra = string.format('  · %d legacy items migrated', summary.legacyItemsRemoved)
@@ -4350,8 +4460,20 @@ local function doSync()
   -- that cannot be seen is a fallback nobody can rule out when something looks
   -- wrong, so it is said every single time rather than once at the switch.
   if state.apiUrl ~= K.API_URL then extra = extra .. '  · preview worker' end
-  state.syncStatus = string.format('Synced — %d markers (%d replaced)  (Version: %s)%s',
-    summary.created or 0, summary.removed or 0, vLabel, extra)
+  state.syncStatus = Markers.syncLine(fresh, #comments) .. extra
+end
+
+-- The line under the sync button, in words a producer uses (the founder's
+-- review of 2026-11-25): "Synced -- 0 markers (0 replaced) · Version 4" was
+-- the script talking to itself, and the version stands right below it anyway.
+-- `fresh` nil means there was nothing to compare with (first look, another
+-- version): then only how many there are.
+function Markers.syncLine(fresh, total)
+  if fresh and fresh > 0 then
+    return ('%d new comment%s'):format(fresh, fresh == 1 and '' or 's')
+  end
+  if total == 0 then return 'Up to date \u{b7} no comments' end
+  return ('Up to date \u{b7} %d comment%s'):format(total, total == 1 and '' or 's')
 end
 
 
@@ -5876,7 +5998,7 @@ end
 -- `tips` (optional): a tooltip per half, shown while that half is hovered.
 function UI.segmented(id, labels, activeIdx, totalW, disabled, tips)
   disabled = disabled or {}
-  local h      = 28
+  local h      = K.SEG_H
   local x, y   = ImGui.GetCursorScreenPos(ctx)
   local avail  = ImGui.GetContentRegionAvail(ctx)
   -- The caller says how wide it would LIKE this to be. It does not get to make
@@ -6077,12 +6199,16 @@ function UI.badge(label, col, bgAlphaCol, borderCol)
 end
 
 -- The one action a screen is really about.
-function UI.primaryButton(label, w)
+-- One height for every button (K.BTN_H), unless the row it sits on asks for
+-- another: a button beside a segmented switch takes the switch's height
+-- (K.SEG_H), so the two read as one row (2026-11-24, "Remove" stood lower
+-- than the A/B switch beside it).
+function UI.primaryButton(label, w, h)
   ImGui.PushStyleColor(ctx, ImGui.Col_Button(),        CP_COLORS.accentStrong)
   ImGui.PushStyleColor(ctx, ImGui.Col_ButtonHovered(), CP_COLORS.accent)
   ImGui.PushStyleColor(ctx, ImGui.Col_ButtonActive(),  CP_COLORS.accentStrong)
   ImGui.PushStyleColor(ctx, ImGui.Col_Text(),          CP_COLORS.onAccent)
-  local hit = ImGui.Button(ctx, label, w or 0, 0)
+  local hit = ImGui.Button(ctx, label, w or 0, h or K.BTN_H)
   ImGui.PopStyleColor(ctx, 4)
   return hit
 end
@@ -6127,7 +6253,7 @@ end
 function UI.linkRow(label, url, hint, id)
   local w = ImGui.CalcTextSize(ctx, 'Open') + 24
   UI.row(label, hint, w, function()
-    if ImGui.Button(ctx, 'Open##' .. (id or url), w, 0) then openUrl(url) end
+    if ImGui.Button(ctx, 'Open##' .. (id or url), w, K.BTN_H) then openUrl(url) end
   end, nil, ImGui.GetFrameHeight and ImGui.GetFrameHeight(ctx) or nil)
 end
 
@@ -6158,7 +6284,13 @@ end
 -- reading the cursor back and padding the difference would depend on the
 -- content having been measured, and there are frames where it has not been.
 function UI.slot(n, lines, bright)
-  for i = 1, n do UI.oneLine(lines and lines[i] or nil, bright) end
+  for i = 1, n do
+    local l = lines and lines[i] or nil
+    -- In one column (a narrow docker) an empty slot takes no room: the cards
+    -- there stand alone, nothing beside them has to line up, and the reserved
+    -- lines read as holes (the founder, 2026-11-24, after the run in REAPER).
+    if l ~= nil or not UI.slotsCompact then UI.oneLine(l, bright) end
+  end
 end
 
 -- Break `text` over at most `n` lines that fit `maxW`. UI.oneLine clips on a
@@ -6194,7 +6326,29 @@ end
 function UI.slotWrap(n, text, bright)
   local w = ImGui.GetContentRegionAvail(ctx)
   local ls = UI.wrapLines(text, w, n)
-  UI.slot(n, ls, bright)
+  if UI.slotsCompact then
+    for i = 1, UI.compactLines('w' .. n .. ':' .. tostring(text), #ls, w, n) do UI.oneLine(ls[i], bright) end
+  else
+    UI.slot(n, ls, bright)
+  end
+end
+
+-- How many lines a wrapped text takes in one column (UI.slotsCompact), where
+-- empty slots fold away. Folding makes the height depend on the width again --
+-- the trap the fixed slots were built against: a taller page grows a scrollbar,
+-- the scrollbar takes ~14 px, and a line that wrapped at the boundary can flip
+-- back and forth every frame. So a count, once it went UP, holds while the
+-- width stays within K.COMPACT_HOLD of where it went up: the scrollbar coming
+-- and going cannot undo it. Two columns: always `n`, as before.
+K.COMPACT_HOLD = 30
+function UI.compactLines(key, used, w, n)
+  if not UI.slotsCompact then return n end
+  local m = state.compactLn or {}
+  state.compactLn = m
+  local e = m[key]
+  if e and e.cnt > used and math.abs(w - e.w) <= K.COMPACT_HOLD then return e.cnt end
+  m[key] = { cnt = used, w = w }
+  return used
 end
 
 function UI.ellipsisEnd(text, maxW)
@@ -6547,6 +6701,7 @@ K.MENU_WASH_SEG  = 10
 -- because it is exactly what fills the gap.
 K.MENU_BRIDGE = 10
 K.BTN_H    = 24   -- one height for buttons that share a row
+K.SEG_H    = 28   -- the segmented switch, and a button that shares its row
 K.TOGGLE_H = 18   -- and one for the switches, so a row can centre its label
 -- What the picker leaves under its list: the spacer and footer that follow
 -- every screen. Subtracted rather than left to "fill", because filling is what
@@ -6611,7 +6766,7 @@ function UI.menuItems()
       state.showPickerOverride = false
     end)
     if state.boundProductionId and not state.syncInProgress then
-      add('##m_sync', 'Sync comments', nil, function() doSync() end)
+      add('##m_sync', UI.syncLabel(), nil, function() doSync() end)
     end
     add('##m_change', 'Change production', { active = onPicker }, function()
       state.showPickerOverride = true
@@ -7068,6 +7223,14 @@ end
 -- wrote the thing they both stand for. A row from an older cache has no
 -- `is_studio` at all -- artist is the right guess there, it is who opens a
 -- thread nearly every time.
+-- What the one sync button is called: in an album project it fetches every
+-- song (doSync -> Alb.syncAll), and says so.
+function UI.syncLabel()
+  -- An EP says EP here too, like its page does (preview worker, 2026-11-25).
+  if not Alb.active() then return 'Sync comments' end
+  return ((Alb.album() or {}).art == 'ep') and 'Sync EP' or 'Sync album'
+end
+
 function UI.commentTint(c)
   -- A label's comment: blue, as in the studio portal and the artist portal
   -- (FB_ROLE_COLOR in studio/js/app.js and src/player/player.js: artist amber,
@@ -7925,8 +8088,8 @@ function UI.settings()
     local swW = n * sw + (n - 1) * gap
     UI.row('Palette', 'The brand colours of the CuePort studio portal, the same nine. ' ..
            'Buttons, the waveform and the glow take the colour; comments keep ' ..
-           'their own, amber for the artist and purple for the studio, so who ' ..
-           'spoke stays readable.',
+           'their own colour by who wrote them (artist, studio, label, guest), ' ..
+           'on the waveform and on the ruler, so who spoke stays readable.',
            swW, function()
       local x, y = ImGui.GetCursorScreenPos(ctx)
       local dl = ImGui.GetWindowDrawList(ctx)
@@ -8029,7 +8192,8 @@ function UI.settings()
   panel('ruler', 'Project markers', function()
     local cmHit, cmVal
     UI.row('Comment markers',
-           'One marker per comment on the ruler. Turn this off to keep the ' ..
+           'One marker per comment on the ruler, in the colour of who wrote it. ' ..
+           'Turn this off to keep the ' ..
            'ruler to yourself: the pins on the waveform and the comment list ' ..
            'still show every comment, and nothing else changes.',
            32, function() cmHit, cmVal = UI.toggle('##cmtmarkers', Markers.wanted()) end,
@@ -8269,15 +8433,15 @@ function UI.about()
     UI.para('This script is the Reaper end of it. It brings the comments for the ' ..
             'active version onto your ruler as project markers, draws the same ' ..
             'waveform inside Reaper, and plays the uploaded version against your ' ..
-            'DAW mix. Apart from a render you choose to send back yourself, ' ..
-            'nothing leaves Reaper.', true)
+            'DAW mix. Apart from a render you choose to send back yourself and ' ..
+            'the replies you write here, nothing leaves Reaper.', true)
     ImGui.Dummy(ctx, 0, 8)
     UI.linkRow('CuePort', 'https://cueport.app', 'The studio portal and everything else about it.', 'site')
   end)
 
   panel('how', 'How it works', function()
-    UI.bullet('Pair once. The script asks CuePort for a device code, opens your ' ..
-              'browser, and you approve it in the studio portal. The token it gets ' ..
+    UI.bullet('Pair once. You create a pairing code in the studio portal and enter ' ..
+              'it here (or approve a code from here in the browser). The token it gets ' ..
               'back is kept in Reaper, not in your project, so a project file you ' ..
               'hand to somebody else never carries it.')
     UI.bullet('Where that token lives: Reaper\'s own settings, as plain text, ' ..
@@ -8352,6 +8516,10 @@ function UI.about()
               'twenty-one fields are written down first and put back straight ' ..
               'afterwards, whether it worked or not. If REAPER should die in the ' ..
               'middle, the next start puts them back -- into this project only.')
+    UI.bullet('In an album project: which album it belongs to and which region is ' ..
+              'which song, in the project\'s extension data, plus every song\'s ' ..
+              'comment markers on the ruler. While an album render runs, your time ' ..
+              'selection is set to each region in turn and put back afterwards.')
     UI.bullet('One audio file named "' .. K.RND_PREFIX .. '..." beside your .rpp, ' ..
               'for each render sent to CuePort. It stays unless you say otherwise; ' ..
               'the A/B cleanup does not touch it.')
@@ -8374,7 +8542,9 @@ function UI.about()
     UI.bullet('Pairing: a device code, and whatever you approve in the browser.')
     UI.bullet('Sync: your device token, the id of the production you picked and ' ..
               'the version you are looking at. Back comes the comment list, the ' ..
-              'list of versions, the waveform and the track length.')
+              'list of versions, the waveform and the track length. The same ' ..
+              'question is asked by itself every 45 seconds while this window ' ..
+              'is on screen, so new comments arrive without a click.')
     UI.bullet('A/B: the same token and ids, to download that version\'s audio.')
     UI.bullet('Replies: the text you type, the comment it answers and the same ' ..
               'ids -- only when you press Send.')
@@ -8571,6 +8741,18 @@ function UI.busyJob()
   -- A transfer of tens of megabytes is the longest thing this script does, and
   -- until now it said so only in a small line under the buttons while the rest
   -- of the page still looked pressable.
+  -- An album render: which song of how many, and Cancel stops the run between
+  -- songs (the songs already up stay up), not only the one transfer.
+  if UI.mixBusy() then
+    return { label = UI.mixJobLine() or 'Working...', cancel = UI.mixCancel, hold = true }
+  end
+  if Alb.busy() then
+    -- `hold`: each part of an upload blocks the frame for as long as curl runs,
+    -- so a short click inside that block may never reach ImGui. A button held
+    -- down is still down when the next frame looks. (In the sandbox a press
+    -- held through an 8-second part stopped the run after that song.)
+    return { label = Alb.jobLine() or 'Working...', cancel = Alb.renderCancel, hold = true }
+  end
   if Up.busy() then
     return { label = Up.progressLine() or 'Uploading...', cancel = Up.cancel }
   end
@@ -8607,18 +8789,31 @@ function UI.busyOverlay()
 
   local job = UI.busyJob() or {}
   local label = job.label or 'Working...'
-  local tw = ImGui.CalcTextSize(ctx, label) or 0
   local cx = x + w / 2
   local rad = 24
 
   -- The panel, sized from the label so a long progress line cannot run off it,
   -- and placed as one block rather than around the middle of the window: the
   -- three parts belong together and the eye should find them in one place.
+  -- But never wider than the window: in a docked window an album line ("Song 2
+  -- of 3: <title> -- Uploading 100%  (part 1 of 1)") ran out on both sides and
+  -- lost its first and last words (preview worker, 2026-11-25). Then it breaks
+  -- after the song, and what still does not fit is cut in the middle.
+  local maxTW = math.max(60, w - 24 - 64)
+  local lines = { label }
+  if (ImGui.CalcTextSize(ctx, label) or 0) > maxTW then
+    local a, b = label:match('^(.-)%s+%-%-%s+(.+)$')
+    lines = a and { a, b } or { label }
+    for i, l in ipairs(lines) do lines[i] = UI.ellipsisMid(l, maxTW) end
+  end
+  local tw = 0
+  for _, l in ipairs(lines) do tw = math.max(tw, ImGui.CalcTextSize(ctx, l) or 0) end
   local pw = tw + 64
   if pw < 240 then pw = 240 end
+  if pw > w - 24 then pw = math.max(w - 24, tw + 16) end
   local bw2, bh2 = 104, 28
   local lh = UI.lineH() or 16
-  local ph = 20 + rad * 2 + 18 + lh + 16 + bh2 + 20
+  local ph = 20 + rad * 2 + 18 + lh * #lines + 16 + bh2 + 20
   local px0, px1 = cx - pw / 2, cx + pw / 2
   local py0 = y + h / 2 - ph / 2
   local py1 = py0 + ph
@@ -8640,11 +8835,14 @@ function UI.busyOverlay()
   end
 
   local ty = cy + rad + 18
-  ImGui.DrawList_AddText(dl, cx - tw / 2, ty, CP_COLORS.text, label)
+  for i, l in ipairs(lines) do
+    ImGui.DrawList_AddText(dl, cx - (ImGui.CalcTextSize(ctx, l) or 0) / 2, ty + (i - 1) * lh,
+                           CP_COLORS.text, l)
+  end
 
   -- A wait with no way out is a trap, and this one locks everything behind it.
   local bx0 = cx - bw2 / 2
-  local by0 = ty + lh + 16
+  local by0 = ty + lh * #lines + 16
   local hot = ImGui.IsMouseHoveringRect
               and ImGui.IsMouseHoveringRect(ctx, bx0, by0, bx0 + bw2, by0 + bh2) or false
   ImGui.DrawList_AddRectFilled(dl, bx0, by0, bx0 + bw2, by0 + bh2,
@@ -8653,7 +8851,8 @@ function UI.busyOverlay()
   local cw = ImGui.CalcTextSize(ctx, 'Cancel') or 0
   ImGui.DrawList_AddText(dl, bx0 + (bw2 - cw) / 2, by0 + (bh2 - lh) / 2,
                          CP_COLORS.text, 'Cancel')
-  if hot and ImGui.IsMouseClicked and ImGui.IsMouseClicked(ctx, 0) and job.cancel then
+  if hot and job.cancel and ((ImGui.IsMouseClicked and ImGui.IsMouseClicked(ctx, 0))
+      or (job.hold and ImGui.IsMouseDown and ImGui.IsMouseDown(ctx, 0))) then
     job.cancel()
   end
 end
@@ -8867,7 +9066,7 @@ function UI.deps()
   UI.row('Ask curl again', 'Reaper loads its extensions once at startup, so an ' ..
          'install only shows up here after a restart. curl is a program, not an ' ..
          'extension, so it can be asked on the spot.', bw, function()
-    if ImGui.Button(ctx, 'Re-check##deps_curl', bw, 0) then checkCurl(true) end
+    if ImGui.Button(ctx, 'Re-check##deps_curl', bw, K.BTN_H) then checkCurl(true) end
   end, nil, ImGui.GetFrameHeight and ImGui.GetFrameHeight(ctx) or nil)
   UI.cardEnd(card2)
 
@@ -8968,6 +9167,61 @@ function UI.pairing()
   UI.errorCard()
 end
 
+-- The song as CuePort titles it (build plan M3): the title with every further
+-- role, "Nachtfahrt (Kai Ost Remix)" -- the part of `titel_voll` from the title
+-- on. Without it (an older worker) the bare title. Final test 2026-11-24: a
+-- remix and its original both read "Nachtfahrt feat. Jule Amsel" in the picker
+-- and in the head of the production.
+function UI.songTitel(p)
+  local t, voll = p.title or '?', p.titel_voll
+  if type(voll) == 'string' and type(p.title) == 'string' and p.title ~= '' then
+    local i = voll:find(' - ' .. p.title, 1, true)
+    if i then return voll:sub(i + 3) end
+  end
+  return t
+end
+
+-- One production in the picker: its title, and a featured artist dimmed
+-- after it. Since 2026-11-24 (the founder, after the run in REAPER) nothing
+-- else: no cover tile -- in a list of songs without covers it was a row of
+-- identical note glyphs -- and no pills for the kinds a production holds (some
+-- rows had them, some had not, and they cut the title short). A click opens
+-- the production on its delivery track (UI.lieferType) when that track has
+-- versions, otherwise on whatever the server opens by default; the kind is
+-- switched in the player, where the switch already is. `prefix` is the track
+-- number under an album.
+function UI.pickerProdRow(p, prefix)
+  local title = (prefix or '') .. UI.songTitel(p)
+  local feat = (p.feat and p.feat ~= '') and ('feat. ' .. p.feat) or nil
+  local px, py = ImGui.GetCursorScreenPos(ctx)
+  local availW = ImGui.GetContentRegionAvail(ctx) or 0
+  if ImGui.Selectable(ctx, '##cpprod_' .. p.id, false, 0, 0, 0) then
+    bindProduction(p, UI.pickerOpenType(p))
+  end
+  -- Painted, and clipped to the row: a long title must not run past the
+  -- edge (a row wider than its region lets the window be dragged sideways).
+  local dl = ImGui.GetWindowDrawList(ctx)
+  local tw = ImGui.CalcTextSize(ctx, title) or 0
+  local shown = UI.ellipsisEnd(title, availW)
+  ImGui.DrawList_AddText(dl, px, py, CP_COLORS.text, shown)
+  if feat and shown == title then
+    local room = availW - tw - 6
+    if room > 30 then
+      ImGui.DrawList_AddText(dl, px + tw + 6, py, CP_COLORS.textDim, UI.ellipsisEnd(feat, room))
+    end
+  end
+end
+
+-- What a click in the picker opens: the delivery track when it has versions,
+-- else nil (the server's default, the newest of what there is).
+function UI.pickerOpenType(p)
+  local want = UI.lieferType(p)
+  for _, e in ipairs(type(p.track_types) == 'table' and p.track_types or {}) do
+    if e.type == want then return want end
+  end
+  return nil
+end
+
 function UI.picker()
   -- Cancel row — only shown when there's an existing binding we could return
   -- to. Lets the user back out of a "Change project..." click without losing
@@ -8997,7 +9251,7 @@ function UI.picker()
       if ImGui.PushTextWrapPos then
         ImGui.PushTextWrapPos(ctx, ImGui.GetCursorPosX(ctx) + math.max(80, avail - backW - 12))
       end
-      ImGui.Text(ctx, bp.title or '?')
+      ImGui.Text(ctx, UI.songTitel(bp))
       if ImGui.PopTextWrapPos then ImGui.PopTextWrapPos(ctx) end
       ImGui.EndGroup(ctx)
       ImGui.SameLine(ctx)
@@ -9044,13 +9298,23 @@ function UI.picker()
   -- Group productions by artist (productions are already sorted by
   -- last_version_at DESC from the API; grouping preserves that order).
   local byArtist, order = {}, {}
+  -- The songs of an album are listed under their album, in the album's order,
+  -- not a second time on their own (UI.pickerAlbumRow). An album stands under
+  -- its main artist -- a feature on one of its songs does not move it.
+  local inAlbum = UI.albumSongIds()
+  local albByArtist = UI.albumsByArtist(filter)
+  for a in pairs(albByArtist) do
+    if not byArtist[a] then byArtist[a] = {}; order[#order+1] = a end
+  end
   for _, p in ipairs(state.productions) do
+    if inAlbum[p.id] then goto nextProd end
     local a = p.artist_name or '—'
     if not byArtist[a] then
       byArtist[a] = {}
       order[#order+1] = a
     end
     table.insert(byArtist[a], p)
+    ::nextProd::
   end
   table.sort(order, function(x, y) return x:lower() < y:lower() end)
 
@@ -9066,9 +9330,10 @@ function UI.picker()
         matched[#matched+1] = p
       end
     end
-    if #matched > 0 then
+    local albs = albByArtist[a] or {}
+    if #matched > 0 or #albs > 0 then
       perArtist[a] = matched
-      totalMatches = totalMatches + #matched
+      totalMatches = totalMatches + #matched + #albs
     end
   end
 
@@ -9111,7 +9376,7 @@ function UI.picker()
             -- The count, right-aligned and dimmed, so the eye reads the names
             -- down the left edge without a number in the middle of each one.
             local availA = ImGui.GetContentRegionAvail(ctx)
-            local cnt    = tostring(#matched)
+            local cnt    = UI.artistCount(albByArtist[a] or {}, #matched)
             ImGui.PushFont(ctx, FONT, K.FONT_SMALL)
             local cw = ImGui.CalcTextSize(ctx, cnt)
             ImGui.DrawList_AddText(dl, tx + availA - cw, ty + 3, CP_COLORS.textDim, cnt)
@@ -9120,94 +9385,10 @@ function UI.picker()
 
           if open then
             ImGui.Indent(ctx, 14)
+            -- The artist's albums and EPs first, then the songs on their own.
+            for _, al in ipairs(albByArtist[a] or {}) do UI.pickerAlbumRow(al, filter) end
             for _, p in ipairs(matched) do
-              local plabel = p.title or '?'
-              if p.feat and p.feat ~= '' then
-                plabel = plabel .. '   feat. ' .. p.feat
-              end
-              -- Cover tile plus title, both painted by hand. The Selectable is
-              -- only the hit area: its label would sit at the top of a row this
-              -- tall (ImGui aligns to the top, not the middle), and the tile has
-              -- to be drawn at a position captured BEFORE the Selectable moved
-              -- the cursor on -- same pattern as the comment rows.
-              local px, py = ImGui.GetCursorScreenPos(ctx)
-              local availW = ImGui.GetContentRegionAvail(ctx)
-              -- What this production actually holds, as pills you can press:
-              -- press "Instrumental" and that is what opens, rather than the
-              -- mix that used to open no matter what was in there.
-              --
-              -- Submitted BEFORE the row's Selectable on purpose. ImGui gives
-              -- hover to the first item that claims it, so a pill drawn after
-              -- the Selectable would sit under it and never be clickable. The
-              -- cursor is put back afterwards, since the Selectable has to
-              -- start where the row does.
-              local pickType, tailW, chips = nil, 0, nil
-              do
-                local tt = p.track_types
-                if type(tt) == 'table' and #tt > 0 then
-                  -- Same reading order as the player, and sorted here rather
-                  -- than trusted from the server: which end the instrumental
-                  -- sits on is a question about this screen.
-                  -- `x, y`: `a` is the artist name this loop is already inside.
-                  table.sort(tt, function(x, y)
-                    return UI.typeRank(x.type, p) < UI.typeRank(y.type, p)
-                  end)
-                  ImGui.PushFont(ctx, FONT, K.FONT_SMALL)
-                  local ws, total = {}, 0
-                  for i, e in ipairs(tt) do
-                    ws[i] = ImGui.CalcTextSize(ctx, UI.versionTypeLabel(e.type)) + 18
-                    total = total + ws[i] + (i > 1 and 6 or 0)
-                  end
-                  -- Only if there is room for the title beside them; on a very
-                  -- narrow window the name of the track wins.
-                  if total + 90 <= availW then
-                    local cx = px + availW - total
-                    chips = {}
-                    for i, e in ipairs(tt) do
-                      local cy = py + (K.ART_ROW_H - 20) / 2
-                      ImGui.SetCursorScreenPos(ctx, cx, cy)
-                      local hit = ImGui.InvisibleButton(
-                        ctx, '##cppt_' .. p.id .. '_' .. tostring(e.type), ws[i], 20)
-                      if hit then pickType = e.type end
-                      chips[#chips+1] = { x = cx, y = cy, w = ws[i],
-                                          label = UI.versionTypeLabel(e.type),
-                                          hov = ImGui.IsItemHovered(ctx) }
-                      cx = cx + ws[i] + 6
-                    end
-                    tailW = total + 12
-                  end
-                  ImGui.PopFont(ctx)
-                  ImGui.SetCursorScreenPos(ctx, px, py)
-                end
-              end
-              if ImGui.Selectable(ctx, '##cpprod_' .. p.id, false, 0, 0, K.ART_ROW_H) then
-                bindProduction(p)
-              end
-              if pickType then bindProduction(p, pickType) end
-              local dl = ImGui.GetWindowDrawList(ctx)
-              -- After the Selectable, never before: it paints its hover
-              -- highlight across the whole row, and pills drawn earlier
-              -- disappeared underneath it the moment the row was hovered.
-              if chips then
-                ImGui.PushFont(ctx, FONT, K.FONT_SMALL)
-                for _, ch in ipairs(chips) do
-                  UI.pillPaint(dl, ch.x, ch.y, ch.w, 20, ch.label, false, ch.hov)
-                end
-                ImGui.PopFont(ctx)
-              end
-              local tile = K.ART_TILE_SMALL
-              Art.tile(dl, p.id, p.cover_tag, px, py + (K.ART_ROW_H - tile) / 2, tile)
-              local _, tlh = ImGui.CalcTextSize(ctx, 'X')
-              local textX = px + tile + 10
-              -- Clipped, not just placed: the title used to be the Selectable's
-              -- label, where ImGui kept it inside. Drawn by hand it would happily
-              -- run past the right edge, and a row wider than the region is what
-              -- lets the whole window be dragged sideways. The clip stops short
-              -- of the type labels for the same reason it stops at the edge.
-              ImGui.DrawList_PushClipRect(dl, px, py, px + availW - tailW, py + K.ART_ROW_H, true)
-              ImGui.DrawList_AddText(dl, textX, py + (K.ART_ROW_H - tlh) / 2,
-                                     CP_COLORS.text, plabel)
-              ImGui.DrawList_PopClipRect(dl)
+              UI.pickerProdRow(p)
             end
             ImGui.Unindent(ctx, 14)
             ImGui.Dummy(ctx, 0, 4)
@@ -9393,18 +9574,46 @@ function UI.noteSpurNames(list)
       if type(n) ~= 'string' or n == '' then n = e.name_de end
       if type(n) == 'string' and n ~= '' and not names[e.key] then names[e.key] = n end
     end
+    -- Further mixes of the song (feature `mixe`): Extended Mix, Radio Edit ... under the kind mix:<id>.
+    for _, m in ipairs(UI.mixe(p)) do
+      if not names[m.track_type] then names[m.track_type] = m.name end
+    end
   end
   state.spurNames = names
 end
 state.noteSpurNames = UI.noteSpurNames
 
+-- The further mixes of a production (Extended Mix, Radio Edit ...; feature
+-- `mixe` of the worker). Each is a kind of its own, mix:<id>, and has only the
+-- handed-over track: it stands right behind that one wherever kinds are listed.
+-- A worker without the feature sends none, and nothing changes.
+function UI.mixe(p)
+  p = p or state.boundProduction
+  local out = {}
+  for _, m in ipairs((p and type(p.mixe) == 'table') and p.mixe or {}) do
+    if type(m) == 'table' and type(m.id) == 'string' and m.id ~= '' then
+      local name = (type(m.name) == 'string' and m.name ~= '') and m.name or 'Mix'
+      out[#out+1] = { id = m.id, name = name, track_type = 'mix:' .. m.id }
+    end
+  end
+  return out
+end
+
 -- The kinds in reading order for one production: the studio's run, or the two
--- of old.
+-- of old; the further mixes right behind the handed-over track.
 function UI.trackOrder(p)
   local sp = UI.spuren(p)
-  if not sp then return K.VERSION_TYPES end
   local out = {}
-  for _, e in ipairs(sp) do out[#out+1] = e.key end
+  if not sp then
+    for _, tt in ipairs(K.VERSION_TYPES) do out[#out+1] = tt end
+  else
+    for _, e in ipairs(sp) do out[#out+1] = e.key end
+  end
+  local mixe = UI.mixe(p)
+  if #mixe == 0 then return out end
+  local liefer, at = UI.lieferType(p), #out
+  for i, tt in ipairs(out) do if tt == liefer then at = i end end
+  for j, m in ipairs(mixe) do table.insert(out, at + j, m.track_type) end
   return out
 end
 
@@ -9583,9 +9792,68 @@ function UI.versionRow(trailing, trailingW)
       ImGui.PopFont(ctx)
     end
   end
+  if cur then UI.versionInfo(cur) end
   ImGui.Dummy(ctx, 0, 6)
   if pickV then UI.switchVersion(pickV) end
   return paired
+end
+
+-- The studio's note to the open version and who has approved it -- what the
+-- portals show next to a version and REAPER did not (seen in the run against
+-- the real worker on 2026-11-24: an approval in the label portal left no trace
+-- here). Only from a worker that sends both (`versions_info`), only what there
+-- is: no note and no approval draw nothing at all.
+function UI.versionInfoMoeglich()
+  return state.apiFeatures and state.apiFeatures['versions_info'] and true or false
+end
+
+function UI.approvalLabel(f)
+  return 'Approved by ' .. tostring((f and f.name) or 'someone')
+end
+
+function UI.versionInfo(v)
+  if not UI.versionInfoMoeglich() or type(v) ~= 'table' then return end
+  local notiz = (type(v.notiz) == 'string' and v.notiz ~= '') and v.notiz or nil
+  local frei = (type(v.freigaben) == 'table') and v.freigaben or {}
+  if notiz then
+    ImGui.Dummy(ctx, 0, 4)
+    ImGui.PushFont(ctx, FONT, K.FONT_SMALL)
+    if ImGui.PushTextWrapPos then ImGui.PushTextWrapPos(ctx, 0) end
+    ImGui.TextDisabled(ctx, 'Note: ' .. notiz)
+    if ImGui.PopTextWrapPos then ImGui.PopTextWrapPos(ctx) end
+    ImGui.PopFont(ctx)
+  end
+  if #frei > 0 then
+    ImGui.Dummy(ctx, 0, 4)
+    local avail = ImGui.GetContentRegionAvail(ctx) or 0
+    local used, first = 0, true
+    for i, f in ipairs(frei) do
+      -- Never wider than the card: a label's name comes as "Name · Label".
+      local label = UI.approvalLabel(f)
+      local w = UI.badgeWidth(label)
+      if w > avail then
+        ImGui.PushFont(ctx, FONT, K.FONT_BADGE)
+        label = UI.ellipsisEnd(label, math.max(20, avail - 14))
+        ImGui.PopFont(ctx)
+        w = UI.badgeWidth(label)
+      end
+      if first then
+        used, first = w, false
+      elseif used + 6 + w <= avail then
+        ImGui.SameLine(ctx, 0, 6)
+        used = used + 6 + w
+      else
+        used = w
+      end
+      ImGui.PushID(ctx, 'cpfrei' .. i)
+      UI.badge(label, CP_COLORS.success, CP_COLORS.successBg, CP_COLORS.successBr)
+      ImGui.PopID(ctx)
+      if ImGui.IsItemHovered(ctx) == true and ImGui.SetTooltip and tonumber(f.at) then
+        ImGui.SetTooltip(ctx, (f.art == 'label' and 'Label' or 'Artist') .. ', ' ..
+                              os.date('%Y-%m-%d %H:%M', math.floor(tonumber(f.at) / 1000)))
+      end
+    end
+  end
 end
 
 -- Lazy-load the persisted waveform for the current binding if we don't yet
@@ -9632,8 +9900,13 @@ function UI.waveform()
 
   if #peaks == 0 then
     ImGui.PushFont(ctx, FONT, K.FONT_SMALL)
-    ImGui.TextDisabled(ctx, 'No waveform stored for this version yet.')
-    UI.textDim('Upload a version in CuePort, then Sync again.')
+    if UI.ohneVersion() then
+      ImGui.TextDisabled(ctx, 'No version yet.')
+      UI.textDim('Render this project and send it with "Upload new version".')
+    else
+      ImGui.TextDisabled(ctx, 'No waveform stored for this version yet.')
+      UI.textDim('Upload a version in CuePort, then Sync again.')
+    end
     ImGui.PopFont(ctx)
     return
   end
@@ -9822,7 +10095,7 @@ function UI.waveform()
     if playing and not paused then r.OnPauseButton() else r.OnPlayButton() end
   end
   ImGui.SameLine(ctx)
-  if ImGui.Button(ctx, 'Stop##wfstop', 70, 0) then r.OnStopButton() end
+  if ImGui.Button(ctx, 'Stop##wfstop', 70, K.BTN_H) then r.OnStopButton() end
 
   if duration and duration > 0 then
     -- Position on the left, total on the right, like any transport.
@@ -9874,10 +10147,19 @@ function UI.waveform()
   end
 end
 
+-- A production that has no version at all yet, as the last sync reported it.
+-- Then there is nothing to compare and no start to set, and the next step is
+-- the upload; the cards that only make sense for an existing version step aside.
+function UI.ohneVersion()
+  return state.boundProductionId ~= nil and state.versionsForId == state.boundProductionId
+         and type(state.versions) == 'table' and #state.versions == 0
+end
+
 -- A/B compare controls: load the CuePort version into a hidden reference track
 -- and toggle between hearing it (straight to outputs 1/2) and the DAW mix.
 function UI.abCompare()
   if not state.boundProductionId then return end
+  if UI.ohneVersion() then return end
   ImGui.Dummy(ctx, 0, 6)
 
   if state.ab.downloading then
@@ -9898,7 +10180,7 @@ function UI.abCompare()
     local abAvail = ImGui.GetContentRegionAvail(ctx)
     local abCap   = 'your mix vs the CuePort version'
     local abW     = math.max(90, math.min(200, abAvail))
-    if ImGui.Button(ctx, 'Load A/B compare', abW, 0) then
+    if ImGui.Button(ctx, 'Load A/B compare', abW, K.BTN_H) then
       state.ab.downloading = true
       state.ab.pendingLoad = true
       state.ab.frameShown  = false
@@ -9932,8 +10214,10 @@ function UI.abCompare()
   -- Everything on this row is measured against the switch's height so the three
   -- controls sit on one centre line. "Remove" used to be a SmallButton nudged a
   -- pixel by hand: shorter than its neighbours and centred on nothing.
-  local ROW_H  = 28
-  local REM_H  = 22
+  local ROW_H  = K.SEG_H
+  -- As tall as the switch beside it (the founder, 2026-11-24): a shorter
+  -- button on the same centre line still read as one that did not belong.
+  local REM_H  = K.SEG_H
   local remW   = ImGui.CalcTextSize(ctx, 'Remove') + 22
   local availW = ImGui.GetContentRegionAvail(ctx)
   local tailW  = 8 + 15 + 10 + remW
@@ -10000,7 +10284,7 @@ function UI.bound()
     ImGui.PopStyleColor(ctx)
     ImGui.PopFont(ctx)
     ImGui.PushFont(ctx, FONT_BOLD, K.FONT_LEAD)
-    ImGui.Text(ctx, p.title or '?')
+    ImGui.Text(ctx, UI.songTitel(p))
     ImGui.PopFont(ctx)
     if wrapAt then ImGui.PopTextWrapPos(ctx) end
     if p.feat and p.feat ~= '' then
@@ -10012,7 +10296,7 @@ function UI.bound()
     ImGui.Dummy(ctx, 0, 9)
     -- A queued sync counts as in progress here: it is one frame away and the
     -- user has already pressed something.
-    if state.syncInProgress or state.syncRequested then
+    if state.syncInProgress or state.syncRequested or Alb.syncing() then
       ImGui.TextDisabled(ctx, state.syncStatus or 'Syncing...')
     else
       -- Leave room for the "synced 5 min ago" note beside it rather than
@@ -10023,8 +10307,10 @@ function UI.bound()
       -- The upload button shares this line when there is room for it. The card
       -- had a whole row of its own for it with the cover sitting above an empty
       -- half -- one row spent on one button, and the space beside it wasted.
-      if UI.primaryButton('Sync comments##dosync',
-                          math.max(90, math.min(200, syncAvail - syncTail))) then doSync() end
+      -- Quiet since the comments come in by themselves (Net.pollTick): this is
+      -- "now", not the next step (the founder's review, 2026-11-24).
+      if UI.quietButton(UI.syncLabel() .. '##dosync',
+                        math.max(90, math.min(200, syncAvail - syncTail))) then doSync() end
       if state.lastSyncAt then
         ImGui.SameLine(ctx, 0, 10)
         ImGui.PushFont(ctx, FONT, K.FONT_SMALL)
@@ -10075,8 +10361,8 @@ function UI.bound()
     -- free there, which it is not on the sync row further up.
     local upW = ImGui.CalcTextSize(ctx, K.UPLOAD_BTN) + 30
     state.uploadBtnPaired = UI.versionRow(function()
-      if ImGui.Button(ctx, K.UPLOAD_BTN .. '##goupload', upW, 0) then
-        state.screen = 'upload'
+      if ImGui.Button(ctx, K.UPLOAD_BTN .. '##goupload', upW, K.SEG_H) then
+        UI.uploadOpen()
       end
     end, upW)
     -- A line of its own when there was no room beside the switcher, or no
@@ -10086,8 +10372,8 @@ function UI.bound()
     -- both would draw.
     if not state.uploadBtnPaired then
       if ImGui.Button(ctx, K.UPLOAD_BTN .. '##goupload2',
-                      math.max(150, math.min(220, ImGui.GetContentRegionAvail(ctx))), 0) then
-        state.screen = 'upload'
+                      math.max(150, math.min(220, ImGui.GetContentRegionAvail(ctx))), K.BTN_H) then
+        UI.uploadOpen()
       end
       ImGui.Dummy(ctx, 0, 7)
     end
@@ -10121,6 +10407,9 @@ function UI.bound()
   -- Every comment marker and the A/B reference are placed from the open
   -- version's start in the project (Markers.origin). Renders from here bring it
   -- along; for a version uploaded in the browser it is set here, once.
+  -- Not in an album project: there the song's region is where it starts.
+  if Alb.active() then return end
+  if UI.ohneVersion() then return end
   UI.section('Where this version starts')
   card = UI.cardBegin('bound_align')
     local isSet = UI.renderStartSet()
@@ -10235,6 +10524,182 @@ K.UPLOAD_BTN = 'Upload new version'
 K.UP_SRC_LABELS = { 'Master mix', 'Via master', 'Stems' }
 K.UP_SRC_KEYS   = { 'master', 'viamaster', 'stems' }
 
+-- ── a note for the version, asked before it goes up ──────────────────────
+--
+-- With "Tell the artist" on, the upload button first asks for a short note
+-- ("vocals louder, bass adjusted"). It travels with the upload (`notiz` at
+-- /reaper/upload/complete, or once for the whole album at render-fertig),
+-- stands in the mail and next to the version in CuePort. Empty is fine. Only
+-- against a worker that says it keeps the note (`versions_notiz` in
+-- `features`): an older one would drop it and the producer would have typed
+-- into nothing. With the mail off there is no window -- the note is addressed
+-- to the artist, and he is not being told.
+K.NOTIZ_MAX  = 500
+K.NOTIZ_HINT = 'e.g. vocals louder, bass adjusted'
+K.NOTIZ_W    = 420
+
+function UI.notizMoeglich()
+  return state.apiFeatures and state.apiFeatures['versions_notiz'] and true or false
+end
+
+-- At most K.NOTIZ_MAX characters, counted as characters: a byte cut would
+-- break the last Cyrillic letter in half.
+function UI.notizKuerzen(s)
+  s = tostring(s or '')
+  local n = utf8.len(s)
+  if n and n > K.NOTIZ_MAX then
+    local cut = utf8.offset(s, K.NOTIZ_MAX + 1)
+    if cut then s = s:sub(1, cut - 1) end
+  elseif not n and #s > K.NOTIZ_MAX * 4 then
+    s = s:sub(1, K.NOTIZ_MAX * 4)
+  end
+  return s
+end
+
+-- What goes up: trimmed, nil when nothing is left. The worker cleans it again
+-- (control characters, length); this is so an empty field sends no field.
+function UI.notizWert(s)
+  s = UI.notizKuerzen(s):gsub('\r\n', '\n'):gsub('^%s+', ''):gsub('%s+$', '')
+  if s == '' then return nil end
+  return s
+end
+
+-- The inside of the field: its frame padding on both sides and room for the
+-- scrollbar a long note grows.
+K.NOTIZ_FIELD_INSET = 24
+
+function UI.notizWrapFlag()
+  if ImGui.InputTextFlags_WordWrap then
+    local ok, f = pcall(ImGui.InputTextFlags_WordWrap)
+    if ok and type(f) == 'number' then return f end
+  end
+  return nil
+end
+
+-- Does any line of the note run past the width of the field?
+function UI.notizZuBreit(text, w)
+  if not text or text == '' then return false end
+  for line in (text .. '\n'):gmatch('([^\n]*)\n') do
+    if (ImGui.CalcTextSize(ctx, line) or 0) > w then return true end
+  end
+  return false
+end
+
+-- Ask, then call fn(note or nil). `kind` is 'version' or 'album' (title only).
+-- `okLabel`: what the button says -- "Render & upload" when pressing it
+-- renders first, so the window does not promise less than will happen.
+function UI.notizFragen(kind, fn, okLabel)
+  state.notizDlg = { kind = kind, fn = fn, text = '', open = false, okLabel = okLabel }
+end
+
+-- The window itself: a modal popup, drawn last in the main window (the ID it
+-- is opened under and the one it is begun under have to be the same). Every
+-- push is popped on every path -- test-ui-balance checks the stacks.
+function UI.notizDialog()
+  local d = state.notizDlg
+  if not d then return end
+  if not (ImGui.BeginPopupModal and ImGui.OpenPopup and ImGui.EndPopup and ImGui.InputTextMultiline) then
+    -- A build without them: no window, and the upload goes ahead without a
+    -- note rather than not at all.
+    state.notizDlg = nil
+    d.fn(nil)
+    return
+  end
+  local id = 'cpnotiz'
+  if not d.open then ImGui.OpenPopup(ctx, id); d.open, d.focus = true, true end
+  local wx, wy = ImGui.GetWindowPos(ctx)
+  local ww, wh = ImGui.GetWindowSize(ctx)
+  local w = math.max(240, math.min(K.NOTIZ_W, (ww or K.NOTIZ_W) - 32))
+  if ImGui.SetNextWindowSize then ImGui.SetNextWindowSize(ctx, w, 0) end
+  if ImGui.SetNextWindowPos and wx and ww then
+    ImGui.SetNextWindowPos(ctx, wx + ww / 2, wy + (wh or 0) / 2,
+                           ImGui.Cond_Appearing and ImGui.Cond_Appearing() or 0, 0.5, 0.5)
+  end
+  -- Both colour roles and both roundings: builds differ in which one a popup
+  -- reads (see "Col_PopupBg vs. Col_WindowBg" in the notes).
+  local nc = 3
+  ImGui.PushStyleColor(ctx, ImGui.Col_PopupBg(),  CP_COLORS.veilPanel)
+  ImGui.PushStyleColor(ctx, ImGui.Col_WindowBg(), CP_COLORS.veilPanel)
+  ImGui.PushStyleColor(ctx, ImGui.Col_Border(),   CP_COLORS.veilBorder)
+  if ImGui.Col_ModalWindowDimBg then
+    ImGui.PushStyleColor(ctx, ImGui.Col_ModalWindowDimBg(), CP_COLORS.veil); nc = nc + 1
+  end
+  ImGui.PushStyleVar(ctx, ImGui.StyleVar_PopupRounding(),  14)
+  ImGui.PushStyleVar(ctx, ImGui.StyleVar_WindowRounding(), 14)
+  ImGui.PushStyleVar(ctx, ImGui.StyleVar_WindowPadding(),  18, 16)
+  local flags = (ImGui.WindowFlags_NoTitleBar and ImGui.WindowFlags_NoTitleBar() or 0)
+              | (ImGui.WindowFlags_NoResize and ImGui.WindowFlags_NoResize() or 0)
+              | (ImGui.WindowFlags_NoMove and ImGui.WindowFlags_NoMove() or 0)
+              | (ImGui.WindowFlags_NoSavedSettings and ImGui.WindowFlags_NoSavedSettings() or 0)
+  local vis = ImGui.BeginPopupModal(ctx, id, nil, flags)
+  if vis then
+    d.seen = true
+    local album = d.kind == 'album'
+    ImGui.PushFont(ctx, FONT_BOLD, K.FONT_SIZE)
+    local ep = album and (Alb.album() or {}).art == 'ep'
+    ImGui.Text(ctx, ep and 'Note for this EP (optional)' or album and 'Note for this album (optional)' or 'Note for this version (optional)')
+    ImGui.PopFont(ctx)
+    UI.textDim(album and 'It stands at the top of the one mail to the artist and the labels, and next to each version in CuePort.'
+                     or 'It stands in the mail to the artist and the labels, and next to the version in CuePort.')
+    ImGui.Dummy(ctx, 0, 4)
+    if d.focus and ImGui.SetKeyboardFocusHere then ImGui.SetKeyboardFocusHere(ctx); d.focus = false end
+    local avail = ImGui.GetContentRegionAvail(ctx) or (w - 36)
+    -- No flags: the buffer comes back on every keystroke (the lesson of the
+    -- Send button in v1.29.1), and Enter is a new line, not a send.
+    -- A build that can wrap inside the field gets the flag (Dear ImGui added
+    -- it after 1.92.1, the version ReaImGui 0.10.0.5 ships); the field is
+    -- otherwise one long line per paragraph that scrolls sideways (seen in
+    -- REAPER on 2026-11-24, r47).
+    local wrapFlag = UI.notizWrapFlag()
+    local _, val
+    if wrapFlag then
+      _, val = ImGui.InputTextMultiline(ctx, '##cpnotiztext', d.text, avail, 96, wrapFlag)
+    else
+      _, val = ImGui.InputTextMultiline(ctx, '##cpnotiztext', d.text, avail, 96)
+    end
+    if type(val) == 'string' then d.text = UI.notizKuerzen(val) end
+    if d.text == '' and ImGui.GetItemRectMin then
+      local ix, iy = ImGui.GetItemRectMin(ctx)
+      if ix and iy then
+        ImGui.DrawList_AddText(ImGui.GetWindowDrawList(ctx), ix + 8, iy + 6, CP_COLORS.textDim, K.NOTIZ_HINT)
+      end
+    end
+    -- Without that flag: the note as it will read, wrapped, under the field --
+    -- only once a line no longer fits, so a short note costs nothing.
+    if not wrapFlag and UI.notizZuBreit(d.text, avail - K.NOTIZ_FIELD_INSET) then
+      ImGui.Dummy(ctx, 0, 2)
+      ImGui.PushFont(ctx, FONT, K.FONT_SMALL)
+      if ImGui.PushTextWrapPos then ImGui.PushTextWrapPos(ctx, 0) end
+      ImGui.TextDisabled(ctx, d.text)
+      if ImGui.PopTextWrapPos then ImGui.PopTextWrapPos(ctx) end
+      ImGui.PopFont(ctx)
+    end
+    UI.textDim(('%d / %d'):format(utf8.len(d.text) or #d.text, K.NOTIZ_MAX))
+    ImGui.Dummy(ctx, 0, 6)
+    local fertig, wert
+    UI.buttonRow({
+      { label = (d.okLabel or 'Upload') .. '##cpnotizok', primary = true,
+        w = math.max(130, (ImGui.CalcTextSize(ctx, d.okLabel or 'Upload') or 0) + 28),
+        fn = function() fertig, wert = 'ok', UI.notizWert(d.text) end },
+      { label = 'Cancel##cpnotizno', w = 100, fn = function() fertig = 'no' end },
+    })
+    if not fertig and ImGui.IsKeyPressed and ImGui.Key_Escape and ImGui.IsKeyPressed(ctx, ImGui.Key_Escape()) == true then
+      fertig = 'no'
+    end
+    if fertig then
+      if ImGui.CloseCurrentPopup then ImGui.CloseCurrentPopup(ctx) end
+      state.notizDlg = nil
+    end
+    ImGui.EndPopup(ctx)
+    if fertig == 'ok' then d.fn(wert) end
+  elseif d.seen then
+    -- ImGui closed it on its own: nothing goes up.
+    state.notizDlg = nil
+  end
+  ImGui.PopStyleVar(ctx, 3)
+  ImGui.PopStyleColor(ctx, nc)
+end
+
 function UI.uploadDefaults()
   local u = state.up
   if u then return u end
@@ -10294,9 +10759,20 @@ end
 
 function UI.uploadTargetLine()
   local p = state.boundProduction
+  -- The song as the picker and the head of the production name it
+  -- (UI.songTitel): a remix and its original share `title`, and on this page
+  -- above all the producer has to see WHICH one the render goes to (on the
+  -- preview worker, 2026-11-25, both read "Abendlicht -> Mix & Master v1").
+  -- Just sent: the card names what went up, not the next number -- "v3" over
+  -- "Sent as v2" read as two answers to one question (the founder's review,
+  -- 2026-11-24). "Upload new version" starts over and shows the next one.
+  local u = state.up
+  if u and u.sentVersion and UI.uploadSent() and not Up.busy() and not u.pending then
+    return ('%s  \u{2192}  %s  \u{00b7}  sent'):format(p and UI.songTitel(p) or '?', u.sentVersion)
+  end
   local tt = UI.uploadType()
   return ('%s  \u{2192}  %s v%d'):format(
-    (p and p.title) or '?', UI.versionTypeLabel(tt), UI.uploadNextNumber(tt))
+    p and UI.songTitel(p) or '?', UI.versionTypeLabel(tt), UI.uploadNextNumber(tt))
 end
 
 -- The file picker. GetUserFileNameForRead is native, so this adds no dependency
@@ -10361,15 +10837,20 @@ function UI.uploadStart(mode)
     Up.drop()
   end
 
+  -- 'go' is the render with the send behind it (the one-press way): the same
+  -- render, and when it comes out clean the send is armed by itself.
+  u.thenSend = (mode == 'go')
+  if mode == 'go' then mode = 'render' end
   if mode == 'render' then
     if u.bounds == 'timesel' and not Rnd.timeSelection() then
       u.status = 'Nothing is selected in the timeline, so a time-selection render would write no file.'
       return
     end
-    -- A render no longer sends. It makes the file and stops, so the producer
-    -- gets to see what he made before it leaves the machine.
+    -- "Render" alone makes the file and stops, so the producer can look at
+    -- it before it leaves the machine; "Render & upload" sends it afterwards
+    -- (UI.uploadPump), unless a check had something to say.
     u.file, u.fileInfo, u.fileError, u.peaks = nil, nil, nil, nil
-    u.status = 'Rendering...'
+    u.status = u.thenSend and 'Rendering, then uploading...' or 'Rendering...'
   elseif not u.file or u.fileError then
     u.status = u.fileError or 'Choose a file first.'
     return
@@ -10395,6 +10876,8 @@ end
 function UI.adoptUpload(up)
   if not up or up.phase ~= 'done' or up.adopted then return end
   up.adopted = true
+  -- An album render moves on to the next song; the player is not its business.
+  if up.albumRenderId then return end
   local v = up.version
   if v and v.id then
     UI.switchVersion({ id = v.id, filename = v.name, label = v.label,
@@ -10456,6 +10939,23 @@ function UI.uploadPump()
     -- that while the window says "Rendering..." is the one moment it is free.
     UI.uploadReadPeaks()
     u.status = nil
+    -- Render & upload: carry on with the send -- but only for a file that
+    -- passed every check. A warning (Rnd.check: mono, silent, clipped...) is
+    -- not a stop, it is a question, and a one-press path would answer it for
+    -- him; so it stops here with the file on screen and "Upload as" lit.
+    if u.thenSend then
+      u.thenSend = nil
+      if u.fileError then
+        u.status = u.fileError
+      elseif u.warnings and u.warnings[1] then
+        local w = tostring(u.warnings[1])
+        if not w:match('[%.!?]$') then w = w .. '.' end
+        u.status = 'Rendered, not sent: ' .. w .. ' Check it below, then press Upload.'
+      else
+        u.pending, u.frameShown = 'send', false
+        u.status = 'Uploading...'
+      end
+    end
     return
   end
 
@@ -10471,12 +10971,15 @@ function UI.uploadPump()
   Up.begin({
     path = u.file, productionId = state.boundProductionId, trackType = tt,
     title = p.title, notify = u.notify, keepRender = u.keepRender,
+    notiz = u.notify and u.notiz or nil,
     duration = info.length,
     waveform = u.peaks,
     -- Only for the render made here: a file chosen from disk could begin
     -- anywhere, and a guessed start would place its comments wrong for good.
     dawStart = (u.dawStartFor and u.dawStartFor == u.file) and u.dawStart or nil,
   })
+  -- One note for one upload: the next one asks again.
+  u.notiz = nil
   u.status = nil
 end
 
@@ -10571,6 +11074,81 @@ function UI.uploadReady()
   if UI.uploadSent() then return false end
   if state.upload then return false end
   return (u ~= nil) and not u.pending
+end
+
+-- What the big button of the send card does now. One place, so the card, the
+-- foot of the page and the checks agree on it.
+--   'back'  this file went up: the next step is the production
+--   'send'  a file is in hand and has not been sent
+--   'go'    nothing in hand: render, then send
+function UI.uploadPrimary()
+  local u = state.up
+  -- Busy: the button keeps the name it was pressed under (greyed under the
+  -- veil) rather than turning into the way back halfway through.
+  if (u and u.pending) or Up.busy() then
+    return (UI.uploadHasFile() and not (u and u.thenSend)) and 'send' or 'go'
+  end
+  if UI.uploadSent() then return 'back' end
+  if UI.uploadHasFile() then return 'send' end
+  return 'go'
+end
+
+-- The line that closes an upload. Says what it became and whether a mail went
+-- out -- the two things he would otherwise go and look up in the browser.
+function UI.uploadSentLine()
+  local u = state.up or {}
+  local told = u.sentNotified and 'the artist has been told.' or 'the artist was not told.'
+  local head = u.sentVersion and ('Sent as ' .. u.sentVersion) or 'Sent'
+  return head .. '  \u{00b7}  ' .. told
+end
+
+-- "Upload new version" means the next one. A page left standing on "Sent as
+-- v3" from the last visit would greet him with "Back to the production" as its
+-- big button and no way forward but a quiet one (seen in REAPER, 2026-11-24);
+-- what was sent is in the player now, so the page starts over. A file not yet
+-- sent (rendered or chosen, then left) stays: that is work in progress.
+function UI.uploadOpen()
+  if Alb.active() then state.screen = 'album'; return end
+  local u = state.up
+  if u and UI.uploadSent() and not Up.busy() and not u.pending then
+    if state.upload and state.upload.phase == 'done' then
+      UI.adoptUpload(state.upload)
+      Up.drop()
+    end
+    u.file, u.fileInfo, u.fileError, u.peaks, u.warnings, u.status = nil, nil, nil, nil, nil, nil
+    u.sentFile, u.sentFor, u.sentVersion, u.sentNotified = nil, nil, nil, nil
+    u.dawStart, u.dawStartFor = nil, nil
+  end
+  state.screen = 'upload'
+end
+
+-- Leaving the page. The switch to the new version already happened when the
+-- upload finished (UI.adoptUpload, from the loop); this only navigates. A
+-- second call is a no-op, so leaving the page any other way -- the menu,
+-- closing the window -- lands on the same version.
+function UI.uploadLeave(up)
+  if up then UI.adoptUpload(up) end
+  Up.drop()
+  state.screen = 'main'
+end
+
+-- A button that is there but does not ask to be pressed: the card's own
+-- surface, dim text, lit only under the pointer. For the other ways of doing
+-- something next to the one that is the next step.
+-- A hairline round it, or on the card it reads as a disabled line of text
+-- (seen in REAPER, 2026-11-24).
+function UI.quietButton(label, w, h)
+  ImGui.PushStyleColor(ctx, ImGui.Col_Button(),        CP_COLORS.card)
+  ImGui.PushStyleColor(ctx, ImGui.Col_ButtonHovered(), CP_COLORS.hover)
+  ImGui.PushStyleColor(ctx, ImGui.Col_ButtonActive(),  CP_COLORS.active)
+  ImGui.PushStyleColor(ctx, ImGui.Col_Text(),          CP_COLORS.textDim)
+  ImGui.PushStyleColor(ctx, ImGui.Col_Border(),        CP_COLORS.border)
+  local fb = ImGui.StyleVar_FrameBorderSize and ImGui.StyleVar_FrameBorderSize()
+  if fb then ImGui.PushStyleVar(ctx, fb, 1) end
+  local hit = ImGui.Button(ctx, label, w or 0, h or K.BTN_H)
+  if fb then ImGui.PopStyleVar(ctx, 1) end
+  ImGui.PopStyleColor(ctx, 5)
+  return hit
 end
 
 -- How tall the strip may be this frame.
@@ -10671,7 +11249,8 @@ function UI.leadLines(n, text)
   ImGui.PushFont(ctx, FONT_BOLD, K.FONT_LEAD)
   local w  = ImGui.GetContentRegionAvail(ctx)
   local ls = UI.wrapLines(text, w, n)
-  for i = 1, n do
+  -- In one column only as many lines as the text takes (UI.compactLines).
+  for i = 1, UI.compactLines('l' .. n .. ':' .. tostring(text), #ls, w, n) do
     if ls[i] then ImGui.Text(ctx, ls[i]) else ImGui.Dummy(ctx, 0, UI.lineH()) end
   end
   ImGui.PopFont(ctx)
@@ -10923,10 +11502,16 @@ function UI.upload()
       local has = UI.uploadHasFile()
       local sent = UI.uploadSent()
 
+      -- One line, so the card keeps its height; a long title gives way and the
+      -- arrow and the version stay whole (on the preview worker, docked at
+      -- ~330 px, "Mix & Master v2" was cut to "Mix & Master v" at the edge).
+      -- Cut in the middle: the end of a title is what tells a remix from its
+      -- original ("Abendl...Ost Remix)"), so it is the part that stays.
       ImGui.PushFont(ctx, FONT_BOLD, K.FONT_LEAD)
-      ImGui.Text(ctx, p.title .. '  \u{2192}  ' ..
-                      (sent and (u.sentVersion or UI.uploadTargetVersion())
-                             or UI.uploadTargetVersion()))
+      local tail = '  \u{2192}  ' .. (sent and (u.sentVersion or UI.uploadTargetVersion())
+                                         or UI.uploadTargetVersion())
+      local roomT = ImGui.GetContentRegionAvail(ctx) - (ImGui.CalcTextSize(ctx, tail) or 0)
+      ImGui.Text(ctx, UI.ellipsisMid(UI.songTitel(p), math.max(roomT, 40)) .. tail)
       ImGui.PopFont(ctx)
       UI.slot(1, { has and UI.fileFacts() or nil })
       ImGui.Dummy(ctx, 0, 6)
@@ -10984,13 +11569,22 @@ function UI.upload()
   end)
   end
 
-  -- The act. Three controls, and the SAME three in every state -- one press
-  -- sends, the other two make a different file. They only ever grey out; what
-  -- the card says changes, what it offers does not. A card whose buttons are
-  -- swapped out under the pointer is one you have to re-read every time.
+  -- The act. One button that does the next thing, and two quiet ones beside
+  -- it for the other ways of making a file. (Until 2026-11-24 the big button
+  -- only sent, so a first version took Render, look, Upload -- and after it
+  -- had gone up the big button stood there as "Upload as v2", lit, reading as
+  -- the next step. The founder's call after the final test: one press renders
+  -- and sends, the way the album already does, and once it is up the big
+  -- button is the way back.)
+  --
+  --   nothing in hand       Render & upload as Mix & Master v2
+  --   a file, not sent      Upload as Mix & Master v2   (made by "Render" or chosen)
+  --   this file went up     Back to the production
+  --   paused upload         Try again
   local function blockSend(rowKey)
   UI.section('Send it')
   UI.cardGrid('up_go', rowKey, function()
+    local sentNow = UI.uploadSent() and not Up.busy() and not u.pending
     -- Two lines about what pressing would do, or what the last press did.
     local line
     if up and Up.canResume() then
@@ -11002,63 +11596,80 @@ function UI.upload()
       -- copies of the same sentence on one screen is not a busy state, it is a
       -- bug -- so the card holds its height and says nothing.
       line = (not UI.busy()) and ((Up.busy() and Up.progressLine()) or u.status) or nil
-    elseif UI.uploadSent() then
-      line = 'Sent. Render again or choose another file to make the next version.'
+    elseif sentNow then
+      line = UI.uploadSentLine()
     elseif UI.uploadHasFile() then
-      line = 'Nothing is replaced. This becomes ' .. UI.uploadTargetVersion() ..
-             (u.notify and ', and the artist gets a mail.' or '. The artist is not told.')
+      -- u.status here is only ever the one-press path stopping at a warning.
+      line = u.status or ('Nothing is replaced. This becomes ' .. UI.uploadTargetVersion() ..
+             (u.notify and ', and the artist gets a mail.' or '. The artist is not told.'))
     else
-      line = u.fileError or u.status
+      line = u.fileError or u.status or
+             ('Renders this project and sends it as ' .. UI.uploadTargetVersion() ..
+              (u.notify and ', and the artist gets a mail.' or '. The artist is not told.'))
     end
     UI.slotWrap(2, line, true)
-    ImGui.Dummy(ctx, 0, 8)
+    if line or not UI.slotsCompact then ImGui.Dummy(ctx, 0, 8) end
 
     local availB = ImGui.GetContentRegionAvail(ctx)
+    local busy = Up.busy() or u.pending
     -- A paused upload offers to carry on, under the same button: it is the
     -- same act, finished, and it does not start over.
     local resume = Up.canResume()
-    local canSend = resume or UI.uploadReady()
-    if not canSend and ImGui.BeginDisabled then ImGui.BeginDisabled(ctx, true) end
-    local sendLabel = resume and 'Try again##upsend'
-                      or ('Upload as ' .. UI.uploadTargetVersion() .. '##upsend')
-    if UI.primaryButton(sendLabel, availB) and canSend then
-      if resume then Up.resume() else UI.uploadStart('send') end
+    local what = UI.uploadPrimary()
+    if resume then
+      if UI.primaryButton('Try again##upsend', availB) then Up.resume() end
+    elseif what == 'back' then
+      -- The upload is done, and this is where the eye is. The button at the
+      -- foot of the page was under the edge of a docked window (r21c).
+      if UI.primaryButton('Back to the production##upback', availB) then
+        UI.uploadLeave(up)
+      end
+    else
+      local canSend = (what == 'send') and UI.uploadReady() or (what == 'go' and not busy)
+      if not canSend and ImGui.BeginDisabled then ImGui.BeginDisabled(ctx, true) end
+      local label = (what == 'send')
+        and ('Upload as ' .. UI.uploadTargetVersion() .. '##upsend')
+        or  ('Render & upload as ' .. UI.uploadTargetVersion() .. '##upgo')
+      if UI.primaryButton(label, availB) and canSend then
+        local mode = (what == 'send') and 'send' or 'go'
+        if u.notify and UI.notizMoeglich() then
+          UI.notizFragen('version', function(n) u.notiz = n; UI.uploadStart(mode) end,
+                         mode == 'go' and 'Render & upload' or nil)
+        else
+          u.notiz = nil; UI.uploadStart(mode)
+        end
+      end
+      if not canSend and ImGui.EndDisabled then ImGui.EndDisabled(ctx) end
     end
-    if not canSend and ImGui.EndDisabled then ImGui.EndDisabled(ctx) end
 
     ImGui.Dummy(ctx, 0, 8)
-    local busy = Up.busy() or u.pending
     if busy and ImGui.BeginDisabled then ImGui.BeginDisabled(ctx, true) end
     local halfB = (availB - 10) / 2
     local sideBySide = halfB >= 130
     local bw = sideBySide and halfB or availB
-    if ImGui.Button(ctx, 'Render##upredo', bw, 0) and not busy then UI.uploadStart('render') end
+    -- Quiet: the other ways of making a file, not the next step.
+    if UI.quietButton('Render##upredo', bw, K.BTN_H) and not busy then UI.uploadStart('render') end
     if sideBySide then ImGui.SameLine(ctx, 0, 10) else ImGui.Dummy(ctx, 0, 8) end
-    if ImGui.Button(ctx, 'Choose a file...##uppick', bw, 0) and not busy then
+    if UI.quietButton('Choose a file...##uppick', bw, K.BTN_H) and not busy then
       UI.uploadPickFile()
     end
     if busy and ImGui.EndDisabled then ImGui.EndDisabled(ctx) end
   end)
   end
 
-  -- Leaving. Outside both cards and outside the columns, because it is not part
-  -- of sending: three buttons of equal weight in one box read as three ways of
-  -- doing the same thing, and the one that goes back is not one of them.
+  -- Leaving. At the top of the page, above both cards (founder, 2026-11-29: "the button back to the
+  -- production has to be somewhere at the top, not at the very bottom"). At the foot it sat under the
+  -- edge of a docked window and had to be scrolled to. It stands on every frame, so nothing moves when an
+  -- upload starts or ends: while one runs it is greyed out (the veil above has the Cancel). Once the file
+  -- is up the big button of the send card says the same thing where the eye already is; this one stays.
   local function blockLeave()
-    ImGui.Dummy(ctx, 0, 10)
-    if Up.busy() or u.pending then
-      ImGui.Dummy(ctx, 0, ImGui.GetFrameHeight and ImGui.GetFrameHeight(ctx) or 24)
-      return
+    local busy = Up.busy() or u.pending
+    if busy and ImGui.BeginDisabled then ImGui.BeginDisabled(ctx, true) end
+    if UI.quietButton('Back to the production##upleave', 200, K.BTN_H) and not busy then
+      UI.uploadLeave(up)
     end
-    if ImGui.Button(ctx, 'Back to the production##upleave', 200, 0) then
-      -- The switch to the new version already happened when the upload
-      -- finished (UI.adoptUpload, from the loop); this only navigates. A
-      -- second call is a no-op, so leaving the page any other way -- the menu,
-      -- closing the window -- lands on the same version.
-      if up then UI.adoptUpload(up) end
-      Up.drop()
-      state.screen = 'main'
-    end
+    if busy and ImGui.EndDisabled then ImGui.EndDisabled(ctx) end
+    ImGui.Dummy(ctx, 0, 6)
   end
 
   -- Two columns when there is room for them, one when there is not.
@@ -11072,6 +11683,7 @@ function UI.upload()
   -- The threshold is per column, not per window: below it the page is exactly
   -- the page it has always been, stacked, which is the only shape a narrow
   -- docker can hold. Decisions on the left, the button on the right.
+  blockLeave()
   local availUp = ImGui.GetContentRegionAvail(ctx)
   -- Two columns above the threshold, back to one only well below it. The plain
   -- comparison sat on a knife edge for a reason that is easy to miss: a page
@@ -11084,6 +11696,9 @@ function UI.upload()
   if availUp >= K.UP_TWO_COL_MIN then twoCol = true
   elseif availUp < K.UP_TWO_COL_MIN - K.UP_TWO_COL_HYST then twoCol = false end
   state.upTwoCol = twoCol
+  -- Empty slots fold away in one column only (UI.slot); side by side the rows
+  -- still have to line up.
+  UI.slotsCompact = not twoCol
   if twoCol then
     local colW = math.floor((availUp - K.UP_COL_GAP) / 2)
     local cf = ImGui.ChildFlags_AutoResizeY and ImGui.ChildFlags_AutoResizeY() or 0
@@ -11116,13 +11731,153 @@ function UI.upload()
     blockTarget(); blockRender(); blockAfter(); blockSend()
   end
   blockResult()
-  blockLeave()
+  UI.mixRegionsCard()
   -- What the page took, so the strip above knows how much room is left over
   -- next frame. Measured here rather than one level up: this is the only place
   -- that knows where the page began.
   local endY = ImGui.GetCursorPosY(ctx)
   if pageY0 and endY and endY > pageY0 then state.upPageH = endY - pageY0 end
+  UI.slotsCompact = false
 
+end
+
+-- ── Mixes from regions ──────────────────────────────────────────────────────
+-- A song with further mixes (Extended Mix, Radio Edit ...; feature `mixe`) can be rendered in one go: one region
+-- per mix, named like the mix ("Original" or "Original Mix" -- or the first mix's own name -- for the handed-over
+-- track). Each matched region is rendered like a time selection over its bounds and goes up as a new version of
+-- its mix, through the album session's loop (Alb.renderStep). A region whose name no mix of the song has yet can
+-- become one ("Create mix"). The card shows only when at least one region matches, so a project whose regions
+-- are verses and choruses never sees it. Not in an album session (there the album decides each song's mix).
+function UI.mixPlan(p)
+  p = p or state.boundProduction
+  if not p or Alb.active() or not (state.apiFeatures and state.apiFeatures.mixe) then return nil end
+  local okR, regs = pcall(Alb.allRegions)
+  if not okR or type(regs) ~= 'table' or #regs == 0 then return nil end
+  local byName = {}
+  for _, m in ipairs(UI.mixe(p)) do byName[Alb.norm(m.name)] = { kind = m.track_type, label = m.name } end
+  local haupt = (type(p.hauptmix_name) == 'string' and p.hauptmix_name ~= '') and p.hauptmix_name or 'Original Mix'
+  local first = { kind = UI.lieferType(p), label = haupt }
+  for _, n in ipairs({ Alb.norm(haupt), 'original', 'original mix' }) do
+    if not byName[n] then byName[n] = first end
+  end
+  local known, unknown, seen = {}, {}, {}
+  for _, rg in ipairs(regs) do
+    local n = Alb.norm(rg.name, true)
+    if n ~= '' and not seen[n] then
+      seen[n] = true
+      local e = byName[n]
+      if e then known[#known+1] = { region = rg, kind = e.kind, label = e.label }
+      else unknown[#unknown+1] = { region = rg, name = Alb.cleanTitle(rg.name) } end
+    end
+  end
+  if #known == 0 then return nil end
+  return { known = known, unknown = unknown }
+end
+
+function UI.mixBusy()
+  local job = state.mixJob
+  return job ~= nil and (job.phase == 'render' or job.phase == 'upload' or job.phase == 'finish')
+end
+
+function UI.mixJobLine()
+  local job = state.mixJob
+  if not job then return nil end
+  local it = job.list[job.i]
+  if job.phase == 'render' and it then
+    return ('Mix %d of %d: %s -- rendering...'):format(job.i, #job.list, it.title)
+  elseif job.phase == 'upload' and it then
+    return ('Mix %d of %d: %s -- %s'):format(job.i, #job.list, it.title, Up.progressLine() or '')
+  elseif job.phase == 'finish' then
+    return 'Finishing...'
+  elseif job.phase == 'stopped' then
+    return 'Stopped: ' .. tostring(job.error)
+  elseif job.phase == 'done' then
+    return ('%d of %d mixes uploaded%s.'):format(#job.done, #job.list, job.cancelled and ' (cancelled)' or '')
+  end
+  return nil
+end
+
+function UI.mixRenderBegin(plan, notify)
+  local p = state.boundProduction
+  if not p or not plan or UI.mixBusy() or Up.busy() then return nil end
+  local list = {}
+  for i, k in ipairs(plan.known) do
+    -- title: the mix, for messages ("Radio Edit: ..."); fileTitle: the song, for the file name the portals show
+    -- ("QA (Radio Edit v1).flac", as a normal render) -- until 2026-11-30 the region name stood there twice.
+    list[#list+1] = { pid = p.id, vkey = tostring(p.id) .. '_m' .. i, title = k.label, fileTitle = p.title,
+                      start = k.region.start, stop = k.region.stop, trackType = k.kind }
+  end
+  if #list == 0 then return nil end
+  state.mixJob = { mixe = true, list = list, i = 1, phase = 'render', notify = notify and true or false,
+                   done = {}, skipped = {} }
+  return state.mixJob
+end
+
+function UI.mixCancel()
+  local job = state.mixJob
+  if not job or job.phase == 'done' then return end
+  if state.upload then Up.cancel() end
+  job.cancelled = true
+  job.phase = 'done'
+  state.syncRequested = true
+end
+
+function UI.mixRetry()
+  local job = state.mixJob
+  if not job or job.phase ~= 'stopped' then return end
+  if job.resumable and Up.canResume() then Up.resume(); job.phase = 'upload'
+  else Up.drop(); job.phase, job.shown = 'render', false end
+  job.error, job.resumable = nil, nil
+end
+
+-- A region name the song has no mix for yet becomes one (POST /reaper/mix); the list is fetched again so the
+-- new mix shows everywhere.
+function UI.mixCreate(name)
+  local p = state.boundProduction
+  if not p then return end
+  local res, err = Alb.post((Up.base()), '/reaper/mix', { production_id = p.id, name = name })
+  if not res then UI.setStatus('Could not create the mix: ' .. tostring(err), true); return end
+  UI.setStatus(res.neu and ('Mix "' .. tostring(name) .. '" created.') or ('The song already has "' .. tostring(name) .. '".'))
+  loadProductions()
+end
+
+function UI.mixRegionsCard()
+  local plan = UI.mixPlan()
+  local job = state.mixJob
+  if not plan and not job then return end
+  UI.section('Mixes from regions')
+  UI.cardGrid('up_mixe', nil, function()
+    local running = UI.mixBusy()
+    if plan then
+      for _, k in ipairs(plan.known) do
+        UI.textDim(('%s  \u{2192}  %s  (%s to %s)'):format(k.region.name, k.label,
+          formatTimestamp(k.region.start), formatTimestamp(k.region.stop)))
+      end
+      for i, x in ipairs(plan.unknown) do
+        UI.textDim(('%s  \u{2192}  no such mix yet'):format(x.region.name))
+        if not running and UI.quietButton(('Create mix "%s"##mixnew%d'):format(x.name, i), 0, K.BTN_H) then
+          UI.mixCreate(x.name)
+        end
+      end
+      ImGui.Dummy(ctx, 0, 6)
+    end
+    local u = UI.uploadDefaults()
+    if running then
+      UI.buttonRow({ { label = 'Cancel##mixcancel', w = 110, fn = UI.mixCancel } })
+    elseif job and job.phase == 'stopped' then
+      UI.buttonRow({
+        { label = 'Try again##mixretry', w = 120, primary = true, fn = UI.mixRetry },
+        { label = 'Close##mixclose', w = 90, fn = function() Up.drop(); state.mixJob = nil end },
+      })
+    elseif plan and not Up.busy() then
+      local n = #plan.known
+      UI.buttonRow({ { label = ('Render %d mix%s and upload##mixgo'):format(n, n == 1 and '' or 'es'), w = 240, primary = true,
+                       fn = function() UI.mixRenderBegin(plan, u.notify) end } })
+    end
+    local line = UI.mixJobLine()
+    if line then ImGui.Dummy(ctx, 0, 4); UI.textDim(line) end
+    UI.textDim('Each region named like a mix is rendered like a time selection over its bounds (FLAC 24 bit, stereo, no tail) and goes up as a new version of that mix. Your render settings and your time selection are put back afterwards.')
+  end)
 end
 
 function UI.main()
@@ -11148,6 +11903,14 @@ function UI.main()
   -- user can Cancel back to it without losing their choice. If we have a
   -- binding id but couldn't resolve its details yet, fall back to the picker
   -- rather than rendering a half-empty bound view.
+  -- An album project: the album over the player, and the player on the song
+  -- whose region holds the edit cursor (Alb.tick picks it).
+  if Alb.active() and not state.showPickerOverride then
+    state.pickerShowing = false
+    UI.albumBar()
+    if state.boundProductionId and state.boundProduction then UI.bound() end
+    return
+  end
   local showPicker = UI.showingPicker()
   -- Read one level up, where the window's minimum height is worked out: this
   -- screen's content height is not a number that floor may be built from.
@@ -11448,7 +12211,7 @@ end
 function Pill.openMenu()
   local canSync = state.boundProductionId and not state.syncInProgress
   local syncItem = (canSync and '' or '#') ..
-    (state.syncInProgress and 'Syncing...' or 'Sync comments')
+    (state.syncInProgress and 'Syncing...' or UI.syncLabel())
   local showLabel = state.windowVisible and 'Close main window' or 'Open main window'
   local menuStr = syncItem .. '|Change project...|' .. showLabel ..
     '|Detach (use floating pill)'
@@ -11703,14 +12466,14 @@ function Pill.renderFloating()
     if mVisible then
       if state.boundProduction then
         ImGui.TextDisabled(ctx, (state.boundProduction.artist_name or '') ..
-          ' · ' .. (state.boundProduction.title or ''))
+          ' · ' .. UI.songTitel(state.boundProduction))
         ImGui.Separator(ctx)
       end
 
       -- Use Selectables (not MenuItems) — Selectables DO NOT auto-close
       -- anything, so the menu stays open across action clicks.
       local canSync = state.boundProductionId and not state.syncInProgress
-      local syncLabel = state.syncInProgress and 'Syncing…' or 'Sync comments'
+      local syncLabel = state.syncInProgress and 'Syncing…' or UI.syncLabel()
       if canSync then
         if ImGui.Selectable(ctx, syncLabel, false) then doSync() end
       else
@@ -11746,6 +12509,1545 @@ function Pill.renderFloating()
     end
     UI.popTheme(menuSc, menuSv)
   end
+end
+
+-- ══════════════════════════════════════════════════════════════════════════════
+-- ALBUM SESSION
+-- ══════════════════════════════════════════════════════════════════════════════
+--
+-- One project for a whole album or EP: every song is a region on the timeline.
+-- The project is bound to the album (K.ALB_KEY) instead of to one production,
+-- each region is assigned to one song of the album, and from there on:
+--
+--   * the player shows the song whose region holds the edit cursor -- the
+--     song bound in `production_id` follows the cursor, and its version is
+--     placed from the start of its region (VERSION_START_KEY) rather than from
+--     where CuePort says the version began;
+--   * the comment markers of EVERY song sit on the ruler, each from the start
+--     of its region;
+--   * a render goes region by region, each one like a time selection over the
+--     region's bounds (the route that was measured), and every file goes up as
+--     a new version of its song, tagged with one album render id -- so the
+--     artist gets one mail for the album instead of ten.
+--
+-- The assignment is kept in the project, keyed by the region's GUID and not by
+-- its name or number: measured in REAPER 7.84, the GUID survives renaming,
+-- moving, saving and reopening (scripts/reaper-sandbox/probe-album-regions.lua).
+-- A build without the GUID call falls back to the region's number.
+K.ALB_KEY      = 'album_id'      -- per project: the album this project is bound to
+K.ALB_MAP_KEY  = 'album_map'     -- per project: { album_id, regions = { [regionKey] = production_id } }
+K.ALB_DATA_KEY = 'album_data'    -- per project: the comments of every song, for the markers
+K.ALB_NOTIFY_KEY = 'album_notify' -- global: "tell the artist" on the album render
+-- Per project: the ruler lane the album's regions are read from, by the lane's
+-- GUID (a lane's NUMBER is its position on the ruler and changes when lanes
+-- are reordered), or 'all'. Unset = chosen for you, see Alb.laneState.
+-- Measured in REAPER 7.84 (2026-11-25): a project saved before anyone asked
+-- for a lane's GUID gets NEW lane GUIDs every time it is opened, until it is
+-- saved again. So the lane's name is kept beside it, and a GUID that is not
+-- there any more finds its lane by that name.
+K.ALB_LANE_KEY = 'album_lane'
+K.ALB_LANE_NAME_KEY = 'album_lane_name'
+
+function Alb.st()
+  state.alb = state.alb or { mem = {}, queue = {}, sel = {} }
+  return state.alb
+end
+
+function Alb.id()
+  local id = getProjExt(K.ALB_KEY)
+  if id == nil or id == '' then return nil end
+  return id
+end
+
+function Alb.active() return Alb.id() ~= nil end
+
+-- Only a worker that says it knows albums is offered any of this.
+function Alb.supported()
+  return state.apiFeatures and state.apiFeatures['alben'] and true or false
+end
+
+function Alb.album(id)
+  id = id or Alb.id()
+  for _, a in ipairs(state.alben or {}) do
+    if a.id == id then return a end
+  end
+  return nil
+end
+
+function Alb.prod(pid)
+  for _, p in ipairs(state.productions or {}) do
+    if p.id == pid then return p end
+  end
+  return nil
+end
+
+-- The album's songs in CuePort's order. That order counts, not the order of
+-- the regions (decided with the founder): a region that sits elsewhere only
+-- gets a hint.
+function Alb.songs(album)
+  album = album or Alb.album()
+  local out = {}
+  if not album then return out end
+  for _, s in ipairs(album.songs or {}) do
+    local pid = s.production_id
+    if pid then
+      local p = Alb.prod(pid)
+      -- mix_id: the mix of this song on the album (feature `mixe`); a render of the
+      -- handed-over track goes there.
+      local mix = (type(s.mix_id) == 'string' and s.mix_id ~= '') and s.mix_id or nil
+      out[#out+1] = { pid = pid, position = tonumber(s.position) or (#out + 1), prod = p,
+                      title = (p and p.title) or '(song)', mix = mix }
+    end
+  end
+  table.sort(out, function(a, b) return a.position < b.position end)
+  return out
+end
+
+-- ── regions ────────────────────────────────────────────────────────────────
+
+function Alb.regionKey(i, num, m)
+  if not m and r.GetRegionOrMarker then
+    local okM, mm = pcall(r.GetRegionOrMarker, 0, i, '')
+    if okM then m = mm end
+  end
+  if m and r.GetSetRegionOrMarkerInfo_String then
+    local ok, _, g = pcall(r.GetSetRegionOrMarkerInfo_String, 0, m, 'GUID', '', false)
+    if ok and type(g) == 'string' and g ~= '' then return 'g:' .. g end
+  end
+  local ok, _, g = pcall(r.GetSetProjectInfo_String, 0, 'MARKER_GUID:' .. i, '', false)
+  if ok and type(g) == 'string' and g:match('^{') then return 'g:' .. g end
+  return 'n:' .. tostring(num)
+end
+
+-- The ruler lanes of the project (REAPER 7 lets a project have several rows of
+-- regions: one for the songs, others for verse/chorus and the like). Empty
+-- when this build cannot say -- RULER_LANE_COUNT answers 0 there, as any
+-- unknown key does. A lane is { num = its position (0 at the top), guid,
+-- name, label }.
+function Alb.lanes()
+  local out = {}
+  if not (r.GetRegionOrMarker and r.GetRegionOrMarkerInfo_Value) then return out end
+  local ok, n = pcall(r.GetSetProjectInfo, 0, 'RULER_LANE_COUNT', 0, false)
+  n = ok and math.floor(tonumber(n) or 0) or 0
+  for x = 0, math.min(n, 64) - 1 do
+    local _, _, name = pcall(r.GetSetProjectInfo_String, 0, 'RULER_LANE_NAME:' .. x, '', false)
+    local _, _, guid = pcall(r.GetSetProjectInfo_String, 0, 'RULER_LANE_GUID:' .. x, '', false)
+    name = type(name) == 'string' and name or ''
+    out[#out+1] = { num = x, guid = type(guid) == 'string' and guid or '', name = name,
+                    label = (name:match('%S') and name) or ('Lane %d'):format(x + 1) }
+  end
+  return out
+end
+
+-- Every region of every lane, in timeline order, each with the lane it sits in
+-- (nil when this build has no I_LANENUMBER to ask).
+function Alb.allRegions()
+  local out, i = {}, 0
+  local canLane = r.GetRegionOrMarker and r.GetRegionOrMarkerInfo_Value
+  while true do
+    local rv, isrgn, pos, rend, name, num = r.EnumProjectMarkers3(0, i)
+    if not rv or rv == 0 then break end
+    if isrgn then
+      local m, lane
+      if r.GetRegionOrMarker then
+        local okM, mm = pcall(r.GetRegionOrMarker, 0, i, '')
+        if okM then m = mm end
+      end
+      if canLane and m then
+        local okL, v = pcall(r.GetRegionOrMarkerInfo_Value, 0, m, 'I_LANENUMBER')
+        if okL and type(v) == 'number' then lane = math.floor(v) end
+      end
+      out[#out+1] = { key = Alb.regionKey(i, num, m), num = num, name = name or '',
+                      start = pos or 0, stop = rend or pos or 0, lane = lane }
+    end
+    i = i + 1
+  end
+  table.sort(out, function(a, b) return a.start < b.start end)
+  return out
+end
+
+-- Which lane the album reads its regions from (Jens' wish via the founder,
+-- 2026-11-25: the songs sit in a render lane of their own, the working regions
+-- -- verse, chorus -- in others). Returns { offer, lanes, sel, stored, why }:
+--   offer  = there is a choice to make: regions sit in two or more lanes.
+--            Without that (one lane, or a build without lanes) everything is as
+--            before -- no choice, no filter.
+--   lanes  = the lanes that hold regions (plus a chosen one that has none left)
+--   sel    = the lane in use, nil for all of them
+--   why    = 'stored' | 'name' | 'assigned' | 'all'
+-- Unset, the lane is picked for you: one whose name says "render", else the
+-- one the assigned regions sit in, else all of them, as before.
+function Alb.laneState(raw)
+  raw = raw or Alb.allRegions()
+  local lanes = Alb.lanes()
+  local byNum, count, cands = {}, {}, {}
+  for _, l in ipairs(lanes) do byNum[l.num] = l end
+  for _, rg in ipairs(raw) do
+    -- A lane number this project does not have (or none at all) means the
+    -- build cannot tell lanes apart: no filter rather than a wrong one.
+    if rg.lane == nil or not byNum[rg.lane] then return { offer = false, lanes = {} } end
+    count[rg.lane] = (count[rg.lane] or 0) + 1
+  end
+  for _, l in ipairs(lanes) do
+    if count[l.num] then l.regions = count[l.num]; cands[#cands+1] = l end
+  end
+  if #cands < 2 then return { offer = false, lanes = cands } end
+  local stored = getProjExt(K.ALB_LANE_KEY)
+  if stored == 'all' then return { offer = true, lanes = cands, sel = nil, why = 'all', stored = true } end
+  if stored and stored ~= '' then
+    local storedName = getProjExt(K.ALB_LANE_NAME_KEY) or ''
+    local hit
+    for _, l in ipairs(lanes) do if l.guid == stored then hit = l end end
+    if not hit and storedName:match('%S') then
+      for _, l in ipairs(lanes) do if not hit and l.name == storedName then hit = l end end
+    end
+    for _, l in ipairs(lanes) do
+      if l == hit then
+        if not count[l.num] then
+          l.regions = 0; cands[#cands+1] = l
+          table.sort(cands, function(a, b) return a.num < b.num end)
+        end
+        return { offer = true, lanes = cands, sel = l, why = 'stored', stored = true }
+      end
+    end
+    -- The chosen lane is gone: picked for you again, below.
+  end
+  for _, l in ipairs(cands) do
+    if l.name:lower():find('render', 1, true) then
+      return { offer = true, lanes = cands, sel = l, why = 'name' }
+    end
+  end
+  local map, hits, best = Alb.loadMap(), {}, nil
+  for _, rg in ipairs(raw) do
+    if map[rg.key] then hits[rg.lane] = (hits[rg.lane] or 0) + 1 end
+  end
+  for _, l in ipairs(cands) do
+    if hits[l.num] and (not best or hits[l.num] > hits[best.num]) then best = l end
+  end
+  if best then return { offer = true, lanes = cands, sel = best, why = 'assigned' } end
+  return { offer = true, lanes = cands, sel = nil, why = 'all' }
+end
+
+-- The regions the album works with, in timeline order: those of the chosen
+-- lane (Alb.laneState), or all of them. Everything goes through here -- the
+-- table, "Suggest by name", the markers, the player that follows the cursor
+-- and the render -- so they cannot disagree about which regions count.
+function Alb.regions(raw)
+  raw = raw or Alb.allRegions()
+  local ls = Alb.laneState(raw)
+  if not (ls.offer and ls.sel) then return raw, ls end
+  local out = {}
+  for _, rg in ipairs(raw) do if rg.lane == ls.sel.num then out[#out+1] = rg end end
+  return out, ls
+end
+
+-- The producer picks a lane (its GUID) or 'all'. The assignment is not
+-- touched: a region in another lane keeps its song and is back once its lane
+-- is. The markers follow at once; a song that comes into view without its
+-- comments loaded gets them.
+function Alb.setLane(guid)
+  setProjExt(K.ALB_LANE_KEY, guid or 'all')
+  local name = ''
+  for _, l in ipairs(Alb.lanes()) do if guid and l.guid == guid then name = l.name end end
+  setProjExt(K.ALB_LANE_NAME_KEY, name)
+  pcall(Alb.placeMarkers)
+  local st, data = Alb.st(), Alb.loadData()
+  for _, row in ipairs((Alb.assigned())) do
+    if not data[row.song.pid] then st.queue[#st.queue+1] = row.song.pid end
+  end
+  st.queueTotal = #st.queue
+end
+
+-- A region name against a song title. Only ASCII is folded (written out, not
+-- %p: under a Windows codepage that class takes UTF-8 continuation bytes with
+-- it, the trap Up.displayName documents). A track number in front of the
+-- region name -- "02 Nachtfahrt", "03. Regen", "05 - Licht", "08_Stille" --
+-- is what people write and is not part of the title.
+function Alb.norm(s, strip)
+  s = tostring(s or ''):lower()
+  if strip then
+    local rest = s:gsub('^%s*%d+%s*[%._%-%)%:]*%s*', '', 1)
+    if rest ~= '' then s = rest end
+  end
+  s = s:gsub('[%s!-/:-@%[-`{-~]+', ' '):gsub('^ ', ''):gsub(' $', '')
+  return s
+end
+
+function Alb.sameName(regionName, songTitle)
+  local song = Alb.norm(songTitle)
+  if song == '' then return false end
+  return Alb.norm(regionName, true) == song or Alb.norm(regionName) == song
+end
+
+-- What a region becomes as a new song: its name without the track number.
+function Alb.cleanTitle(name)
+  local t = tostring(name or ''):gsub('^%s*%d+%s*[%._%-%)%:]*%s*', '', 1):gsub('%s+$', '')
+  if t == '' then t = tostring(name or ''):gsub('^%s+', ''):gsub('%s+$', '') end
+  return t
+end
+
+-- ── the assignment ─────────────────────────────────────────────────────────
+
+function Alb.loadMap()
+  local raw = getProjExt(K.ALB_MAP_KEY)
+  if not raw or raw == '' then return {} end
+  local ok, t = pcall(json.decode, raw)
+  if not ok or type(t) ~= 'table' or t.album_id ~= Alb.id() then return {} end
+  return type(t.regions) == 'table' and t.regions or {}
+end
+
+function Alb.saveMap(map)
+  -- rxi/json writes an empty table as a list; the key is what keeps the
+  -- object an object either way.
+  local regions = {}
+  for k, v in pairs(map or {}) do if v and v ~= '' then regions[k] = v end end
+  setProjExt(K.ALB_MAP_KEY, json.encode({ album_id = Alb.id(), regions = regions}))
+end
+
+-- Name matches for the regions nobody has assigned yet. A song is offered once,
+-- and never one that already has a region.
+function Alb.suggest(regions, songs, map)
+  local used, out = {}, {}
+  for _, pid in pairs(map or {}) do used[pid] = true end
+  for _, rg in ipairs(regions or {}) do
+    if not (map or {})[rg.key] then
+      for _, s in ipairs(songs or {}) do
+        if not used[s.pid] and Alb.sameName(rg.name, s.title) then
+          out[rg.key] = s.pid; used[s.pid] = true
+          break
+        end
+      end
+    end
+  end
+  return out
+end
+
+-- Fold the name matches into the stored assignment. Returns how many.
+-- Only the regions in use count: a song whose region sits in another lane is
+-- free to be matched here, and then moves (one region per song) -- otherwise
+-- a "Chorus" in the working lane that once took a song's name would keep it
+-- from its region in the render lane.
+function Alb.applySuggestions()
+  local map = Alb.loadMap()
+  local regions = Alb.regions()
+  local shown = {}
+  for _, rg in ipairs(regions) do if map[rg.key] then shown[rg.key] = map[rg.key] end end
+  local n = 0
+  for k, pid in pairs(Alb.suggest(regions, Alb.songs(), shown)) do
+    for k2, v in pairs(map) do if v == pid then map[k2] = nil end end
+    map[k] = pid; n = n + 1
+  end
+  if n > 0 then Alb.saveMap(map) end
+  return n
+end
+
+function Alb.assign(key, pid)
+  local map = Alb.loadMap()
+  if pid then
+    -- One region per song: taking it here takes it away from wherever it was.
+    for k, v in pairs(map) do if v == pid then map[k] = nil end end
+  end
+  map[key] = pid
+  Alb.saveMap(map)
+  pcall(Alb.placeMarkers)
+  -- A song that just got a region needs its comments for the markers.
+  if pid then local st = Alb.st(); st.queue[#st.queue+1] = pid; st.queueTotal = #st.queue end
+end
+
+-- The assigned regions in timeline order, the songs whose region is gone, and
+-- whether the regions run in a different order than the album. Also: the
+-- songs whose region is still there but in another lane than the one in use
+-- (`elsewhere`, each with the lane's label) -- not gone, just not used now --
+-- and the lane state itself.
+function Alb.assigned()
+  local raw = Alb.allRegions()
+  local regions, ls = Alb.regions(raw)
+  local map, songs = Alb.loadMap(), Alb.songs()
+  local bySong = {}
+  for _, s in ipairs(songs) do bySong[s.pid] = s end
+  local rows, seen = {}, {}
+  for _, rg in ipairs(regions) do
+    local s = bySong[map[rg.key] or '']
+    if s then rows[#rows+1] = { region = rg, song = s }; seen[rg.key] = true end
+  end
+  local exists = {}
+  for _, rg in ipairs(raw) do exists[rg.key] = rg end
+  local labelOf = {}
+  for _, l in ipairs(Alb.lanes()) do labelOf[l.num] = l.label end
+  local missing, elsewhere, hasRow = {}, {}, {}
+  for _, row in ipairs(rows) do hasRow[row.song.pid] = true end
+  for key, pid in pairs(map) do
+    if not seen[key] and bySong[pid] and not hasRow[pid] then
+      local rg = exists[key]
+      if rg then
+        elsewhere[#elsewhere+1] = { key = key, song = bySong[pid], lane = labelOf[rg.lane or -1] or '?' }
+      else
+        missing[#missing+1] = { key = key, song = bySong[pid] }
+      end
+    end
+  end
+  table.sort(missing, function(a, b) return a.song.position < b.song.position end)
+  table.sort(elsewhere, function(a, b) return a.song.position < b.song.position end)
+  local outOfOrder, last = false, -math.huge
+  for _, row in ipairs(rows) do
+    if row.song.position < last then outOfOrder = true end
+    last = row.song.position
+  end
+  return rows, missing, outOfOrder, regions, songs, map, elsewhere, ls
+end
+
+function Alb.rowAt(rows, pos)
+  for _, row in ipairs(rows or {}) do
+    if pos >= row.region.start and pos < row.region.stop then return row end
+  end
+  return nil
+end
+
+-- ── what the songs say ─────────────────────────────────────────────────────
+--
+-- The comments of every song, kept in the project so the markers can be put
+-- back at start-up without a request -- the same promise the one-song cache
+-- makes. The whole answer of the last request per song is kept in memory, so
+-- moving the cursor to another song shows it without asking again.
+
+function Alb.loadData()
+  local raw = getProjExt(K.ALB_DATA_KEY)
+  if not raw or raw == '' then return {} end
+  local ok, t = pcall(json.decode, raw)
+  if not ok or type(t) ~= 'table' or t.album_id ~= Alb.id() then return {} end
+  return type(t.songs) == 'table' and t.songs or {}
+end
+
+function Alb.storeSong(pid, resp)
+  local data = Alb.loadData()
+  local list = {}
+  for _, c in ipairs(resp.comments or {}) do
+    list[#list+1] = { id = c.id, timestamp = c.timestamp, author = c.author, text = c.text,
+                      parent_id = c.parent_id, is_studio = c.is_studio,
+                      author_type = c.author_type, is_guest = c.is_guest,
+                      -- Kept like the one-song cache does: without it the quiet look
+                      -- (Net.cmtPrint) took every answer for a change and put the
+                      -- markers back every 45 s (seen in REAPER, 2026-11-24).
+                      can_delete = c.can_delete, created_at = c.created_at }
+  end
+  data[pid] = { comments = list, version_id = resp.version and resp.version.id }
+  setProjExt(K.ALB_DATA_KEY, json.encode({ album_id = Alb.id(), songs = data }))
+end
+
+-- All markers of all assigned songs, each from the start of its region. Every
+-- marker of ours goes first, as in the one-song path. A comment past the end
+-- of its region (an older, longer version) is left off the ruler -- it would
+-- land in the next song -- and stays in that song's list.
+-- Where every comment of every song goes: one entry per marker, with the text
+-- for the hover tip. Reads the project only.
+function Alb.pinList()
+  local pins = {}
+  local data = Alb.loadData()
+  for _, row in ipairs((Alb.assigned())) do
+    local d = data[row.song.pid]
+    for _, c in ipairs(d and d.comments or {}) do
+      local ts = tonumber(c.timestamp)
+      if ts and not c.parent_id then
+        local pos = row.region.start + ts
+        if pos <= row.region.stop then
+          pins[#pins+1] = { markerPos = pos, timestamp = ts, author = c.author, text = c.text,
+                            comment = c, pid = row.song.pid }
+        end
+      end
+    end
+  end
+  return pins
+end
+
+function Alb.placeMarkers()
+  r.Undo_BeginBlock()
+  local existing = Markers.enumerate()
+  for i = #existing, 1, -1 do r.DeleteProjectMarker(0, existing[i].idx, false) end
+  local want, light, created = Markers.wanted(), Markers.rulerLight(), 0
+  local pins = Alb.pinList()
+  if want then
+    for _, pin in ipairs(pins) do
+      r.AddProjectMarker2(0, false, pin.markerPos, 0, formatCueportMarkerName(pin.comment), -1,
+                          Markers.color(pin.comment, light))
+      created = created + 1
+    end
+  end
+  Alb.st().pins = pins
+  r.UpdateTimeline()
+  r.Undo_EndBlock('CuePort: Album comment markers', -1)
+  return { created = created, removed = #existing, legacyItemsRemoved = 0, offset = 0 }
+end
+
+function Alb.hoverList()
+  local st = Alb.st()
+  if not st.pins then st.pins = Alb.pinList() end
+  return st.pins
+end
+
+-- Put one song's answer on screen: the waveform, the versions, the list. Local
+-- work, no request; the markers are not touched (they are all there already).
+function Alb.applyResp(pid, resp, row)
+  if state.boundProductionId ~= pid then return end
+  local start = row and row.region.start or (Markers.versionStart() or 0)
+  local peaks = (type(resp.peaks) == 'table') and resp.peaks or {}
+  local duration = (type(resp.duration) == 'number' and resp.duration > 0) and resp.duration or nil
+  state.waveform = { peaks = peaks, duration = duration }
+  state.waveformForId = pid
+  state.metrics = (type(resp.metrics) == 'table') and resp.metrics or nil
+  state.versionFilename = resp.version and resp.version.filename or nil
+  state.versionId = resp.version and resp.version.id or nil
+  if type(resp.versions) == 'table' then
+    state.versions, state.versionsForId = resp.versions, pid
+  end
+  state.selectedVersionId = state.versionId
+  setProjExt(K.VERSION_KEY, state.versionId or '')
+  -- The list and the pins read the one-song cache against Markers.origin,
+  -- which is the start of this song's region now.
+  saveCommentsCache(resp.comments or {}, -start)
+end
+
+-- The song under the edit cursor becomes the one the player shows. The binding
+-- check in the loop sees the same id in `production_id` and leaves it alone.
+function Alb.showSong(row)
+  local st, pid = Alb.st(), row.song.pid
+  st.cur = pid
+  setProjExt(K.VERSION_START_KEY, string.format('%.9f', row.region.start))
+  if state.boundProductionId ~= pid then
+    if state.ab and state.ab.loaded then pcall(AB.remove) end
+    state.boundProductionId = pid
+    state.boundProduction = row.song.prod or { id = pid, title = row.song.title, artist_name = '' }
+    setProjExt('production_id', pid)
+    state.markersPlacedFor = pid
+    state.waveform, state.waveformForId, state.metrics = nil, nil, nil
+    state.versions, state.versionsForId = nil, nil
+    state.versionsTriedFor = pid   -- the one-song waveform cache is another song's
+    state.versionFilename, state.versionId, state.selectedVersionId = nil, nil, nil
+    state.versionSwitchFrom, state.pendingTrackType = nil, nil
+    state.replyTo, state.replyText, state.replyStatus = nil, '', nil
+    state.delArm, state.delPending, state.replyFocus = nil, nil, false
+    state.pendingSeekAt = nil
+    local mem = st.mem[pid]
+    if mem then Alb.applyResp(pid, mem, row) else st.want = pid end
+  end
+end
+
+-- One song from CuePort (the doSync of an album project). Its markers are put
+-- back together with all the others.
+function Alb.syncSong(pid, versionId, given)
+  if not pid then return end
+  local resp, err = given, nil
+  if not given then
+    state.syncInProgress = true
+    state.syncStatus = 'Loading comments...'
+    resp, err = apiComments(pid, versionId)
+    state.syncInProgress = false
+  end
+  if err == 'unauthorized' then
+    state.errorMsg = 'Token is no longer valid — please reconnect.'
+    logout()
+    return
+  end
+  if err or not resp or not resp.ok then
+    state.syncStatus = 'Error: ' .. tostring(err or (resp and resp.error) or 'Unknown')
+    return false
+  end
+  local st = Alb.st()
+  st.mem[pid] = resp
+  Alb.storeSong(pid, resp)
+  local rows = Alb.assigned()
+  local row
+  for _, x in ipairs(rows) do if x.song.pid == pid then row = x end end
+  Alb.applyResp(pid, resp, row)
+  state.versionSwitchFrom = nil
+  local summary = Alb.placeMarkers()
+  state.lastSyncResult = summary
+  state.lastSyncAt = os.time()
+  state.syncStatus = string.format('Synced — %d markers on %d songs', summary.created or 0, #rows)
+  return true
+end
+
+-- Every assigned song, one request per frame (the loop works the queue off).
+-- The song on screen goes first and keeps the version it has open (`keepVid`);
+-- the others are asked for their default, as a song first shown would be.
+function Alb.syncAll()
+  local st = Alb.st()
+  -- The queue covers the song a cursor move asked for; asking twice would
+  -- fetch it once in its default version and once in the one on screen.
+  st.queue, st.keepVid, st.want = {}, nil, nil
+  local cur = state.boundProductionId
+  local rows = Alb.assigned()
+  for _, row in ipairs(rows) do
+    if row.song.pid == cur then
+      st.queue[1] = cur
+      st.keepVid = { pid = cur, vid = state.selectedVersionId }
+    end
+  end
+  for _, row in ipairs(rows) do
+    if row.song.pid ~= cur then st.queue[#st.queue+1] = row.song.pid end
+  end
+  st.queueTotal = #st.queue
+  if st.queueTotal > 0 then
+    state.syncStatus = ('Loading the album: 0 of %d'):format(st.queueTotal)
+  end
+end
+
+-- A sync of the album is running (the queue is being worked off).
+function Alb.syncing()
+  return Alb.active() and #(Alb.st().queue or {}) > 0
+end
+
+-- ── binding ────────────────────────────────────────────────────────────────
+
+function Alb.bind(album)
+  pcall(AB.remove)
+  state.up, state.upload = nil, nil
+  Markers.giveRulerBack()
+  setProjExt(K.ALB_KEY, album.id)
+  setProjExt('production_id', '')
+  setProjExt(K.VERSION_KEY, '')
+  setProjExt(K.VERSION_START_KEY, '')
+  setProjExt(K.COMMENTS_CACHE_KEY, '')
+  state.boundProductionId, state.boundProduction = nil, nil
+  state.waveform, state.waveformForId, state.versions, state.versionsForId = nil, nil, nil, nil
+  state.showPickerOverride = false
+  state.alb = nil
+  local n = Alb.applySuggestions()
+  Alb.st().note = (n > 0) and (('%d region(s) assigned by name. Check the table.'):format(n)) or nil
+  Alb.syncAll()
+  state.screen = 'album'
+end
+
+-- Out of the album: the markers come off and the project is not bound to
+-- anything. `keepMap` keeps the assignment for the next time (it is keyed by
+-- album, so another album does not read it).
+function Alb.leave(keepMap)
+  pcall(Markers.remove)
+  setProjExt(K.ALB_KEY, '')
+  setProjExt(K.ALB_DATA_KEY, '')
+  if not keepMap then setProjExt(K.ALB_MAP_KEY, '') end
+  setProjExt('production_id', '')
+  setProjExt(K.COMMENTS_CACHE_KEY, '')
+  setProjExt(K.VERSION_START_KEY, '')
+  state.boundProductionId, state.boundProduction = nil, nil
+  state.markersPlacedFor = nil
+  state.alb = nil
+  if state.screen == 'album' then state.screen = 'main' end
+end
+
+function Alb.forget()
+  if Alb.active() then Alb.leave(false) end
+  state.alben = nil
+end
+
+-- ── CuePort calls ──────────────────────────────────────────────────────────
+
+function Alb.post(base, path, payload)
+  local status, body, err = httpPOST(base .. path, authHeaders(), payload)
+  if not status then return nil, err end
+  if status == 401 then return nil, 'unauthorized' end
+  local parsed = json.decode(body or '')
+  if status ~= 200 then return nil, (parsed and parsed.error) or ('HTTP ' .. status) end
+  if not parsed then return nil, 'Bad response' end
+  return parsed
+end
+
+-- A region without a song becomes a new song at the end of the album.
+function Alb.newSong(key, title)
+  local res, err = Alb.post(state.apiUrl, '/reaper/album/song', { album_id = Alb.id(), titel = title })
+  if not res or not res.production then return nil, err or 'Bad response' end
+  local p = res.production
+  state.productions = state.productions or {}
+  if not Alb.prod(p.id) then state.productions[#state.productions+1] = p end
+  local a = Alb.album()
+  if a then
+    a.songs = a.songs or {}
+    a.songs[#a.songs+1] = { production_id = p.id, position = res.position or (#a.songs + 1) }
+  end
+  Alb.assign(key, p.id)
+  return p
+end
+
+-- ── rendering the album ────────────────────────────────────────────────────
+
+function Alb.uuid()
+  local b = {}
+  for i = 1, 16 do b[i] = math.random(0, 255) end
+  b[7] = (b[7] & 0x0f) | 0x40
+  b[9] = (b[9] & 0x3f) | 0x80
+  local h = {}
+  for i = 1, 16 do h[i] = string.format('%02x', b[i]) end
+  return table.concat(h, '', 1, 4) .. '-' .. table.concat(h, '', 5, 6) .. '-' ..
+         table.concat(h, '', 7, 8) .. '-' .. table.concat(h, '', 9, 10) .. '-' ..
+         table.concat(h, '', 11, 16)
+end
+
+-- One region, rendered like a time selection over its bounds. The producer's
+-- own time selection is put back afterwards, outside the pcall -- Rnd.run
+-- already does the same for the render settings.
+function Alb.renderRegion(it)
+  local s0, e0 = r.GetSet_LoopTimeRange(false, false, 0, 0, false)
+  local okCall, ok, info = pcall(function()
+    r.GetSet_LoopTimeRange(true, false, it.start, it.stop, false)
+    return Rnd.run({ bounds = 'timesel', source = 'master', expectSec = it.stop - it.start,
+                     versionKey = 'alb_' .. tostring(it.vkey or it.pid) })
+  end)
+  r.GetSet_LoopTimeRange(true, false, s0, e0, false)
+  if not okCall then return false, 'the render did not run' end
+  return ok, info
+end
+
+-- The track the whole album goes to (decided with the founder, 2026-11-24): one
+-- choice for all songs, like the switch on a single upload. Offered: the tracks of
+-- the songs' runs, in the order of the first song that has one, then anything the
+-- others add. The default is the first song's handed-over track. A song whose run
+-- lacks the chosen track is refused by the server (409), like a single upload.
+function Alb.trackKinds(rows)
+  local kinds, seen = {}, {}
+  for _, row in ipairs(rows or (Alb.assigned())) do
+    for _, tt in ipairs(UI.trackOrder(row.song.prod or {})) do
+      -- A song's further mixes are not an album-wide choice: they belong to that
+      -- one song, and the album's mix of each song is taken from the album itself.
+      if not seen[tt] and not tostring(tt):find('^mix:') then seen[tt] = true; kinds[#kinds+1] = tt end
+    end
+  end
+  return kinds
+end
+
+function Alb.trackType(rows)
+  rows = rows or (Alb.assigned())
+  local st, kinds = Alb.st(), Alb.trackKinds(rows)
+  for _, k in ipairs(kinds) do
+    if k == st.trackType then return k end
+  end
+  local first = rows[1]
+  return first and UI.lieferType(first.song.prod or {}) or kinds[1]
+end
+
+-- The kind one song's render goes to: the album's choice -- unless that is the
+-- song's handed-over track and the album holds another mix of the song
+-- (the mix the album uses for the song): then that mix. A mix the song no longer has falls back.
+function Alb.songTrackType(song, tt)
+  if not song or not song.mix or tt ~= UI.lieferType(song.prod or {}) then return tt end
+  for _, m in ipairs(UI.mixe(song.prod or {})) do
+    if m.id == song.mix then return m.track_type end
+  end
+  return tt
+end
+
+-- `sel[pid] == false` leaves a song out; everything else is in.
+function Alb.renderBegin(notify, notiz)
+  local st = Alb.st()
+  local list = {}
+  local rows = Alb.assigned()
+  local tt = Alb.trackType(rows)
+  for _, row in ipairs(rows) do
+    if st.sel[row.song.pid] ~= false then
+      list[#list+1] = { pid = row.song.pid, title = row.song.title,
+                        start = row.region.start, stop = row.region.stop,
+                        trackType = Alb.songTrackType(row.song, tt) }
+    end
+  end
+  if #list == 0 then return nil end
+  st.job = { albumId = Alb.id(), renderId = Alb.uuid(), list = list, i = 1,
+             phase = 'render', notify = notify and true or false, done = {}, skipped = {},
+             -- One note for the whole album (UI.notizDialog), sent once with render-fertig.
+             notiz = notify and notiz or nil }
+  return st.job
+end
+
+function Alb.jobLine()
+  local job = Alb.st().job
+  if not job then return nil end
+  local it = job.list[job.i]
+  if job.phase == 'render' and it then
+    return ('Song %d of %d: %s -- rendering...'):format(job.i, #job.list, it.title)
+  elseif job.phase == 'upload' and it then
+    return ('Song %d of %d: %s -- %s'):format(job.i, #job.list, it.title, Up.progressLine() or '')
+  elseif job.phase == 'finish' then
+    -- The one mail goes out here, and the call waits for it (on the preview
+    -- worker, 2026-11-25, long enough that the veil said only "Working...").
+    if job.notify and #job.done > 0 and not job.cancelled then
+      return 'Telling the artist and the labels...'
+    end
+    return 'Finishing...'
+  elseif job.phase == 'stopped' then
+    return 'Stopped: ' .. tostring(job.error)
+  elseif job.phase == 'done' then
+    local s = ('%d of %d songs uploaded'):format(#job.done, #job.list)
+    if job.cancelled then
+      s = s .. ' (cancelled)'
+      if job.notify and #job.done > 0 then return s .. '. No mail was sent; the versions that went up stay.' end
+    end
+    if job.mailSent then s = s .. '. One mail went to each person: the artist and the labels with access.'
+    elseif job.mailError then s = s .. '. The mail could not be sent: ' .. tostring(job.mailError)
+    else s = s .. '.' end
+    return s
+  end
+  return nil
+end
+
+function Alb.busy()
+  local job = Alb.st().job
+  return job ~= nil and (job.phase == 'render' or job.phase == 'upload' or job.phase == 'finish')
+end
+
+-- Once, however the run ends: the one mail for everything that went up. Not
+-- after a cancel (decided with the founder, 2026-11-24): then no mail at all,
+-- not even for the songs that are already up -- those versions stay.
+function Alb.renderFinish(job)
+  if not job.finishSent then
+    job.finishSent = true
+    if job.notify and #job.done > 0 and not job.cancelled then
+      local res, err = Alb.post((Up.base()), '/reaper/album/render-fertig',
+                                { album_id = job.albumId, album_render_id = job.renderId,
+                                  notiz = job.notiz })
+      job.mailSent = res and true or false
+      job.mailError = (not res) and err or nil
+    end
+  end
+  job.phase = 'done'
+  -- What went up is the newest version of each of those songs now.
+  local st = Alb.st()
+  st.queue = {}
+  for _, d in ipairs(job.done) do st.mem[d.pid] = nil; st.queue[#st.queue+1] = d.pid end
+  st.queueTotal = #st.queue
+end
+
+-- One step per frame, from the loop. The render blocks, so it runs a frame
+-- after the line that says so has been painted; the upload is the ordinary
+-- state machine (Up.step, driven by the loop), watched from here.
+function Alb.renderStep(job0)
+  local job = job0 or Alb.st().job
+  if not job then return end
+  if job.phase == 'render' then
+    if not job.shown then job.shown = true; return end
+    job.shown = false
+    local it = job.list[job.i]
+    if not it then job.phase = 'finish'; return end
+    local ok, info = Alb.renderRegion(it)
+    if not ok then
+      job.phase, job.error, job.resumable = 'stopped', it.title .. ': ' .. tostring(info), false
+      return
+    end
+    local okP, pk = pcall(Rnd.peaks, info.path, info.length)
+    Up.begin({ path = info.path, productionId = it.pid, trackType = it.trackType,
+               title = it.fileTitle or it.title, notify = job.notify, keepRender = true,
+               duration = info.length, waveform = (okP and type(pk) == 'table') and pk or nil,
+               dawStart = it.start, albumRenderId = job.renderId })
+    job.phase = 'upload'
+  elseif job.phase == 'upload' then
+    local u, it = state.upload, job.list[job.i]
+    if not u then job.phase, job.error = 'stopped', 'the upload went missing'; return end
+    if u.phase == 'done' then
+      job.done[#job.done+1] = { pid = it.pid, title = it.title, version = u.version }
+      state.upload = nil
+      job.i = job.i + 1
+      job.phase = (job.i > #job.list) and 'finish' or 'render'
+    elseif u.phase == 'error' then
+      job.phase, job.error = 'stopped', it.title .. ': ' .. tostring(u.error)
+      job.resumable = u.resumable and true or false
+    end
+  elseif job.phase == 'finish' then
+    -- A frame for the line first: the call below blocks.
+    if not job.finishShown then job.finishShown = true; return end
+    -- The mixes of one song (UI.mixRenderBegin): no album, no mail of its own (each upload tells the
+    -- artist like a single upload does); the next sync brings the new versions.
+    if job.mixe then job.phase = 'done'; state.syncRequested = true; return end
+    Alb.renderFinish(job)
+  end
+end
+
+-- Stopped on a song: try that song again (a paused upload carries on where it
+-- broke, anything else is rendered again).
+function Alb.renderRetry()
+  local job = Alb.st().job
+  if not job or job.phase ~= 'stopped' then return end
+  if job.resumable and Up.canResume() then Up.resume(); job.phase = 'upload'
+  else Up.drop(); job.phase, job.shown = 'render', false end
+  job.error, job.resumable = nil, nil
+end
+
+function Alb.renderSkip()
+  local job = Alb.st().job
+  if not job or job.phase ~= 'stopped' then return end
+  Up.drop()
+  job.skipped[#job.skipped+1] = job.list[job.i]
+  job.i = job.i + 1
+  job.error, job.resumable = nil, nil
+  job.phase, job.shown = (job.i > #job.list) and 'finish' or 'render', false
+end
+
+-- Between songs: a running upload is closed at the other end, the songs that
+-- are already up stay up.
+function Alb.renderCancel()
+  local job = Alb.st().job
+  if not job or job.phase == 'done' then return end
+  if state.upload then Up.cancel() end
+  job.cancelled = true
+  job.phase = 'finish'
+end
+
+-- ── once per frame ─────────────────────────────────────────────────────────
+
+function Alb.tick()
+  if not Alb.active() then return end
+  local st = Alb.st()
+  -- Once per session (and per album): the markers come off the ruler when the
+  -- script exits, and the one-song path that puts them back needs a cache an
+  -- album project may not have yet.
+  if st.placedFor ~= Alb.id() then st.placedFor = Alb.id(); pcall(Alb.placeMarkers) end
+  Alb.renderStep()
+  if Alb.busy() then return end
+  -- A new song from a region, asked for by a click and done here.
+  if st.newFor then
+    local key, title = st.newFor.key, st.newFor.title
+    st.newFor = nil
+    local p, err = Alb.newSong(key, title)
+    st.note = p and ('"' .. tostring(p.title or title) .. '" is a new song of the album.')
+              or ('Could not create the song: ' .. tostring(err))
+    if p then st.queue[#st.queue+1] = p.id end
+    return
+  end
+  -- Follow the edit cursor, four times a second.
+  local now = r.time_precise()
+  if not st.lastFollow or now > st.lastFollow + 0.25 then
+    st.lastFollow = now
+    local rows = Alb.assigned()
+    local row = Alb.rowAt(rows, r.GetCursorPosition())
+    if row and (row.song.pid ~= st.cur or state.boundProductionId ~= row.song.pid) then
+      Alb.showSong(row)
+    elseif row and math.abs((Markers.versionStart() or -1) - row.region.start) > 1e-6 then
+      -- The region moved: the version moves with it.
+      setProjExt(K.VERSION_START_KEY, string.format('%.9f', row.region.start))
+      pcall(Alb.placeMarkers)
+    end
+  end
+  if state.syncInProgress then return end
+  if st.want then
+    local pid = st.want
+    st.want = nil
+    Alb.syncSong(pid)
+    return
+  end
+  if #st.queue > 0 then
+    local pid = table.remove(st.queue, 1)
+    local left = #st.queue
+    local vid
+    if st.keepVid and st.keepVid.pid == pid then vid = st.keepVid.vid; st.keepVid = nil end
+    Alb.syncSong(pid, vid)
+    if left > 0 then
+      state.syncStatus = ('Loading the album: %d of %d'):format((st.queueTotal or 0) - left,
+                                                               st.queueTotal or 0)
+    end
+  end
+end
+
+-- ── on screen ──────────────────────────────────────────────────────────────
+
+-- Buttons side by side while they fit, the next line when they do not: two
+-- buttons that insist on a width are how a narrow docker starts scrolling
+-- sideways (test-narrow measures it).
+function UI.buttonRow(btns)
+  local avail = ImGui.GetContentRegionAvail(ctx) or 0
+  local used = 0
+  for i, b in ipairs(btns) do
+    local w = math.min(b.w, math.max(40, avail))
+    if i > 1 and used + 8 + w <= avail then
+      ImGui.SameLine(ctx, 0, 8); used = used + 8 + w
+    else
+      used = w
+    end
+    local hit
+    if b.primary then hit = UI.primaryButton(b.label, w)
+    elseif b.quiet then hit = UI.quietButton(b.label, w)
+    else hit = ImGui.Button(ctx, b.label, w, K.BTN_H) end
+    if hit then b.fn() end
+  end
+end
+
+-- The strip over the player: which album, its songs, and the way to the album
+-- page. The songs are a list you can click (the founder's choice of
+-- 2026-11-24): a click puts the edit cursor at the start of the song's region
+-- and opens it -- the same thing the cursor does when it is moved there by
+-- hand. A song without a region says so and takes you to the album page,
+-- where regions are assigned. It replaced the line "Put the edit cursor into
+-- a region...", which told you what to do instead of letting you do it.
+function UI.albumBar()
+  local a = Alb.album()
+  UI.section(((a and a.art == 'ep') and 'EP' or 'Album'))
+  local card = UI.cardBegin('alb_bar')
+  if card.open then
+    local rows = Alb.assigned()
+    local bySong = {}
+    for _, row in ipairs(rows) do bySong[row.song.pid] = row end
+    ImGui.PushFont(ctx, FONT_BOLD, K.FONT_SIZE)
+    ImGui.Text(ctx, (a and a.titel) or '(album not found)')
+    ImGui.PopFont(ctx)
+    ImGui.Dummy(ctx, 0, 2)
+    UI.albumSongList(Alb.songs(), bySong)
+    ImGui.Dummy(ctx, 0, 4)
+    local btns = {
+      { label = ((a and a.art == 'ep') and 'EP' or 'Album') .. ' & render##albopen', w = 160, primary = true,
+        fn = function() state.screen = 'album' end },
+    }
+    -- The one sync sits on the player card. Only while there is no player --
+    -- no song opened yet -- does the album card carry it.
+    if not (state.boundProductionId and state.boundProduction) then
+      btns[2] = { label = UI.syncLabel() .. '##albsync', w = 110, fn = Alb.syncAll, quiet = true }
+    end
+    UI.buttonRow(btns)
+  end
+  UI.cardEnd(card)
+end
+
+-- One row per song of the album, in CuePort's order: number, title, and where
+-- its region starts (or "no region"). The open one is marked.
+function UI.albumSongList(songs, bySong)
+  if #songs == 0 then
+    UI.textDim('This album has no songs yet.')
+    return
+  end
+  local dl = ImGui.GetWindowDrawList(ctx)
+  ImGui.PushFont(ctx, FONT, K.FONT_SIZE)
+  for _, s in ipairs(songs) do
+    local row = bySong[s.pid]
+    local open = row and state.boundProductionId == s.pid
+    local x, y = ImGui.GetCursorScreenPos(ctx)
+    local avail = ImGui.GetContentRegionAvail(ctx) or 0
+    local hit = ImGui.Selectable(ctx, '##albsong_' .. tostring(s.pid), open, 0, 0, 0)
+    local hov = ImGui.IsItemHovered(ctx) == true
+    if hit then
+      if row then
+        r.SetEditCurPos(row.region.start, true, false)
+        Alb.showSong(row)
+      else
+        state.screen = 'album'
+      end
+    end
+    if hov and ImGui.SetTooltip then
+      ImGui.SetTooltip(ctx, row and 'Put the edit cursor at the start of this song and open it'
+                              or 'No region yet -- assign one on the album page')
+    end
+    local tail = row and Alb.time(row.region.start) or 'no region'
+    ImGui.PushFont(ctx, FONT, K.FONT_SMALL)
+    local tw = ImGui.CalcTextSize(ctx, tail) or 0
+    local _, slh = ImGui.CalcTextSize(ctx, 'X')
+    ImGui.PopFont(ctx)
+    local _, lh = ImGui.CalcTextSize(ctx, 'X')
+    local num = ('%d'):format(s.position)
+    local numW = ImGui.CalcTextSize(ctx, '00') or 14
+    local titleCol = row and (open and CP_COLORS.accent or CP_COLORS.text) or CP_COLORS.textDim
+    ImGui.DrawList_AddText(dl, x, y, CP_COLORS.textDim, num)
+    local titleX = x + numW + 8
+    local titleW = math.max(20, avail - (numW + 8) - tw - 10)
+    ImGui.DrawList_AddText(dl, titleX, y, titleCol, UI.ellipsisEnd(s.title or '?', titleW))
+    ImGui.PushFont(ctx, FONT, K.FONT_SMALL)
+    ImGui.DrawList_AddText(dl, x + avail - tw, y + math.max(0, ((lh or 14) - (slh or 11)) / 2),
+                           CP_COLORS.textDim, tail)
+    ImGui.PopFont(ctx)
+  end
+  ImGui.PopFont(ctx)
+end
+
+function Alb.time(s)
+  return formatTimestamp(math.max(0, s or 0))
+end
+
+function UI.album()
+  local a = Alb.album()
+  local st = Alb.st()
+  UI.section(((a and a.art == 'ep') and 'EP' or 'Album') .. ' session')
+  local head = UI.cardBegin('alb_head')
+  if head.open then
+    ImGui.PushFont(ctx, FONT, K.FONT_SMALL)
+    ImGui.PushStyleColor(ctx, ImGui.Col_Text(), CP_COLORS.textDim)
+    ImGui.Text(ctx, ((a and a.artist_name) or '-'):upper())
+    ImGui.PopStyleColor(ctx)
+    ImGui.PopFont(ctx)
+    ImGui.PushFont(ctx, FONT_BOLD, K.FONT_LEAD)
+    ImGui.Text(ctx, (a and a.titel) or '(album not found)')
+    ImGui.PopFont(ctx)
+    if st.note then UI.textDim(st.note) end
+    UI.buttonRow({
+      { label = 'Back to the player##albback', w = 150, fn = function() state.screen = 'main' end },
+      -- "Leave EP" in an EP (the head already said "EP session"; final test 2026-11-24).
+      { label = ((a and a.art == 'ep') and 'Leave EP' or 'Leave album') .. '##albleave', w = 110, fn = function() Alb.leave(true) end },
+    })
+  end
+  UI.cardEnd(head)
+
+  local rows, missing, outOfOrder, regions, songs, map, elsewhere, ls = Alb.assigned()
+  local byPid = {}
+  for _, s in ipairs(songs) do byPid[s.pid] = s end
+
+  UI.section('Regions')
+  local tab = UI.cardBegin('alb_regions')
+  if tab.open then
+    if ls and ls.offer then UI.albumLane(ls) end
+    if #regions == 0 then
+      if ls and ls.offer and ls.sel then
+        UI.textDim('This lane has no regions. Pick the lane your songs are in, or move one region per song into this lane.')
+      else
+        UI.textDim('This project has no regions. Make one region per song (Shift+R over a time selection), then come back here.')
+      end
+    end
+    local avail = ImGui.GetContentRegionAvail(ctx)
+    local comboW = math.max(120, math.min(240, avail * 0.45))
+    for _, rg in ipairs(regions) do
+      ImGui.PushID(ctx, rg.key)
+      local pid = map[rg.key]
+      local x0 = ImGui.GetCursorPosX(ctx)
+      local label = ('R%s  %s'):format(tostring(rg.num), rg.name ~= '' and rg.name or '(no name)')
+      ImGui.Text(ctx, UI.ellipsisEnd(label, math.max(60, avail - comboW - 14)))
+      ImGui.SameLine(ctx, x0 + math.max(0, avail - comboW))
+      ImGui.SetNextItemWidth(ctx, comboW)
+      local preview = (pid and byPid[pid]) and byPid[pid].title or '(not assigned)'
+      if ImGui.BeginCombo(ctx, '##albmap', preview) then
+        if ImGui.Selectable(ctx, '(not assigned)##none', pid == nil) then Alb.assign(rg.key, nil) end
+        for _, s in ipairs(songs) do
+          if ImGui.Selectable(ctx, ('%d. %s##s%s'):format(s.position, s.title, s.pid), pid == s.pid) then
+            Alb.assign(rg.key, s.pid)
+          end
+        end
+        ImGui.EndCombo(ctx)
+      end
+      ImGui.PushFont(ctx, FONT, K.FONT_SMALL)
+      ImGui.TextDisabled(ctx, ('%s - %s'):format(Alb.time(rg.start), Alb.time(rg.stop)))
+      ImGui.PopFont(ctx)
+      if not (pid and byPid[pid]) then
+        if ImGui.SmallButton(ctx, 'Create as new song in the album') then
+          st.newFor = { key = rg.key, title = Alb.cleanTitle(rg.name) }
+        end
+      end
+      ImGui.PopID(ctx)
+      ImGui.Dummy(ctx, 0, 3)
+    end
+    UI.buttonRow({ { label = 'Suggest by name##albsuggest', w = 150, fn = function()
+      local n = Alb.applySuggestions()
+      st.note = (n > 0) and (('%d region(s) assigned by name.'):format(n)) or 'No further name matches.'
+    end } })
+    for _, m in ipairs(missing) do
+      UI.textDim(('"%s": its region is gone. Assign it to a region again.'):format(m.song.title))
+    end
+    -- Songs whose region sits in another lane: one line per lane, not per song.
+    local has, byLane, laneOrder = {}, {}, {}
+    for _, e in ipairs(elsewhere or {}) do
+      if not byLane[e.lane] then byLane[e.lane] = {}; laneOrder[#laneOrder+1] = e.lane end
+      local t = byLane[e.lane]; t[#t+1] = e.song.title
+      has[e.song.pid] = true
+    end
+    for _, lane in ipairs(laneOrder) do
+      UI.textDim(('Left out, their region is in the lane "%s": %s'):format(lane, table.concat(byLane[lane], ', ')))
+    end
+    local without = {}
+    for _, row in ipairs(rows) do has[row.song.pid] = true end
+    for _, s in ipairs(songs) do if not has[s.pid] then without[#without+1] = s.title end end
+    if #without > 0 then UI.textDim('No region yet: ' .. table.concat(without, ', ')) end
+    if outOfOrder then
+      UI.textDim('The regions run in a different order than the album in CuePort. CuePort\'s order counts; nothing is changed.')
+    end
+  end
+  UI.cardEnd(tab)
+
+  UI.section('Render and upload')
+  local ren = UI.cardBegin('alb_render')
+  if ren.open then
+    local job = st.job
+    local running = Alb.busy()
+    if #rows == 0 then UI.textDim('Assign at least one region to a song first.') end
+    for _, row in ipairs(rows) do
+      local pid = row.song.pid
+      local on = st.sel[pid] ~= false
+      local hit, val = UI.toggle('##albsel' .. pid, on, running)
+      if hit and not running then st.sel[pid] = val and true or false end
+      ImGui.SameLine(ctx, 0, 8)
+      local mark = ''
+      if job then
+        for _, d in ipairs(job.done) do if d.pid == pid then mark = '  -- uploaded' end end
+      end
+      local line = ('%d. %s  (%s)%s'):format(row.song.position, row.song.title,
+                   Alb.time(row.region.stop - row.region.start), mark)
+      ImGui.Text(ctx, UI.ellipsisEnd(line, math.max(60, (ImGui.GetContentRegionAvail(ctx) or 0))))
+    end
+    if #rows > 0 then
+      -- One track for the whole album (2026-11-24), like the switch on a single
+      -- upload: a switch when it fits, wrapping pills when it does not.
+      local kinds = Alb.trackKinds(rows)
+      if #kinds > 1 then
+        local cur = Alb.trackType(rows)
+        ImGui.Dummy(ctx, 0, 4)
+        ImGui.Text(ctx, 'Track for all songs')
+        local labels, active = {}, 1
+        for i, k in ipairs(kinds) do
+          labels[i] = UI.versionTypeLabel(k)
+          if k == cur then active = i end
+        end
+        local room = ImGui.GetContentRegionAvail(ctx)
+        local pick
+        if UI.segmentedMinW(labels) <= room then
+          pick = UI.segmented('##albkind', labels, active, math.min(360, room))
+        else
+          ImGui.PushFont(ctx, FONT, K.FONT_SMALL)
+          local used, first = 0, true
+          for i, l in ipairs(labels) do
+            local w = math.max(34, ImGui.CalcTextSize(ctx, l) + 20)
+            if first then
+              used, first = w, false
+            elseif used + 6 + w <= room then
+              ImGui.SameLine(ctx, 0, 6)
+              used = used + 6 + w
+            else
+              used = w
+            end
+            if UI.pill('##albkind_' .. kinds[i], l, i == active, w) then pick = i end
+          end
+          ImGui.PopFont(ctx)
+        end
+        if pick and kinds[pick] and not running then st.trackType = kinds[pick] end
+      end
+      ImGui.Dummy(ctx, 0, 4)
+      local notify = getGlobalExt(K.ALB_NOTIFY_KEY) ~= '0'
+      local nh, nv = UI.toggle('##albnotify', notify, running)
+      if nh and not running then setGlobalExt(K.ALB_NOTIFY_KEY, nv and '1' or '0') end
+      ImGui.SameLine(ctx, 0, 8)
+      -- Wrapped: in a narrow docker the sentence ran past the card's edge
+      -- ("... for the whole alb"), seen in REAPER on 2026-11-24.
+      if ImGui.PushTextWrapPos then ImGui.PushTextWrapPos(ctx, 0) end
+      local ep = (Alb.album() or {}).art == 'ep'
+      ImGui.Text(ctx, ep and 'Tell the artist (one mail for the whole EP)' or 'Tell the artist (one mail for the whole album)')
+      if ImGui.PopTextWrapPos then ImGui.PopTextWrapPos(ctx) end
+      ImGui.Dummy(ctx, 0, 6)
+      local n = 0
+      for _, row in ipairs(rows) do if st.sel[row.song.pid] ~= false then n = n + 1 end end
+      if running then
+        UI.buttonRow({ { label = 'Cancel##albcancel', w = 110, fn = Alb.renderCancel } })
+      elseif job and job.phase == 'stopped' then
+        UI.buttonRow({
+          { label = 'Try again##albretry', w = 120, primary = true, fn = Alb.renderRetry },
+          { label = 'Skip this song##albskip', w = 130, fn = Alb.renderSkip },
+          { label = 'Cancel##albcancel2', w = 90, fn = Alb.renderCancel },
+        })
+      elseif n > 0 then
+        UI.buttonRow({ { label = ('Render %d song%s and upload##albgo'):format(n, n == 1 and '' or 's'),
+                         w = 240, primary = true, fn = function()
+                           if notify and UI.notizMoeglich() then
+                             UI.notizFragen('album', function(nz) Alb.renderBegin(notify, nz) end, 'Render & upload')
+                           else
+                             Alb.renderBegin(notify)
+                           end
+                         end } })
+      end
+      local line = Alb.jobLine()
+      if line then ImGui.Dummy(ctx, 0, 4); UI.textDim(line) end
+      UI.textDim('Each region is rendered like a time selection over its bounds (FLAC 24 bit, stereo, no tail) and goes up as a new version of its song. Your render settings and your time selection are put back afterwards.')
+    end
+  end
+  UI.cardEnd(ren)
+end
+
+-- Which ruler lane the album's regions come from: a label and a combo on one
+-- line (the combo drops below when the docker is too narrow for both), and
+-- under it what the choice does. Only drawn when regions sit in two or more
+-- lanes (Alb.laneState).
+function UI.albumLane(ls)
+  local avail = ImGui.GetContentRegionAvail(ctx) or 0
+  local label = 'Ruler lane'
+  local lw = ImGui.CalcTextSize(ctx, label) or 70
+  local comboW = math.max(120, math.min(240, avail * 0.55))
+  local function laneText(l)
+    return ('%s (%d region%s)'):format(l.label, l.regions or 0, (l.regions or 0) == 1 and '' or 's')
+  end
+  local x0 = ImGui.GetCursorPosX(ctx)
+  ImGui.Text(ctx, label)
+  if lw + 12 + comboW <= avail then
+    ImGui.SameLine(ctx, x0 + math.max(0, avail - comboW))
+  end
+  comboW = math.min(comboW, avail)
+  ImGui.SetNextItemWidth(ctx, comboW)
+  local preview = ls.sel and ls.sel.label or 'All lanes'
+  if ImGui.BeginCombo(ctx, '##alblane', preview) then
+    if ImGui.Selectable(ctx, 'All lanes##lane_all', ls.sel == nil) then Alb.setLane('all') end
+    for _, l in ipairs(ls.lanes or {}) do
+      if ImGui.Selectable(ctx, laneText(l) .. '##lane_' .. tostring(l.guid), ls.sel ~= nil and ls.sel.guid == l.guid) then
+        Alb.setLane(l.guid)
+      end
+    end
+    ImGui.EndCombo(ctx)
+  end
+  if ls.sel then
+    UI.textDim((ls.why == 'name' and 'Picked for you by its name. ' or '')
+               .. 'Only the regions in this lane are listed, get the markers and are rendered.')
+  else
+    UI.textDim('The regions of every lane are listed. Pick the lane your songs are in to leave verses, choruses and the like out.')
+  end
+  ImGui.Dummy(ctx, 0, 3)
+end
+
+-- The productions that are songs of an album the worker told us about.
+function UI.albumSongIds()
+  local ids = {}
+  if not Alb.supported() or type(state.alben) ~= 'table' then return ids end
+  for _, a in ipairs(state.alben) do
+    for _, sg in ipairs(type(a.songs) == 'table' and a.songs or {}) do
+      if sg.production_id and Alb.prod(sg.production_id) then ids[sg.production_id] = true end
+    end
+  end
+  return ids
+end
+
+-- The albums and EPs in the picker, under their main artist (the founder's
+-- choice of 2026-11-24, after the run in REAPER: first a raw line of text per
+-- album, then a group of its own above the artists -- he wanted them where the
+-- artist's songs are, seen only once the artist is opened). Only from a worker
+-- that knows albums. A search matches the album's title, its artist and every
+-- song title, and opens what it matches.
+-- Returns { [artist_name] = { album, ... } } in the order the worker sent.
+function UI.albumsByArtist(filter)
+  local out = {}
+  if not Alb.supported() or type(state.alben) ~= 'table' then return out end
+  for _, a in ipairs(state.alben) do
+    local hay = (a.titel or '') .. ' ' .. (a.artist_name or '')
+    for _, sg in ipairs(Alb.songs(a)) do hay = hay .. ' ' .. (sg.title or '') end
+    if filter == '' or hay:lower():find(filter, 1, true) then
+      local key = a.artist_name or '\u{2014}'
+      out[key] = out[key] or {}
+      out[key][#out[key] + 1] = a
+    end
+  end
+  return out
+end
+
+-- What stands beside an artist: "2 songs", "1 album · 1 song", "1 EP".
+-- `albs` is the artist's list of albums and EPs (a bare number counts as albums):
+-- an EP is counted as one -- until 2026-11-25 an artist with only an EP read
+-- "1 album · 1 song" (preview worker).
+function UI.artistCount(albs, nSongs)
+  local parts = {}
+  local nAlb, nEp = 0, 0
+  if type(albs) == 'number' then nAlb = albs
+  else for _, a in ipairs(albs or {}) do if a.art == 'ep' then nEp = nEp + 1 else nAlb = nAlb + 1 end end end
+  if nAlb > 0 then parts[#parts + 1] = ('%d album%s'):format(nAlb, nAlb == 1 and '' or 's') end
+  if nEp > 0 then parts[#parts + 1] = ('%d EP%s'):format(nEp, nEp == 1 and '' or 's') end
+  if nSongs > 0 or nAlb + nEp == 0 then
+    parts[#parts + 1] = ('%d song%s'):format(nSongs, nSongs == 1 and '' or 's')
+  end
+  return table.concat(parts, ' \u{b7} ')
+end
+
+-- One album inside its artist: a row like the artist's own, "Nachtlichter ·
+-- Album · 5 songs", opened by a click; open, the album session is one press
+-- away and its songs follow in the album's order, each the same row as any
+-- song (a click opens that song on its own).
+function UI.pickerAlbumRow(a, filter)
+  state.expandedAlbums = state.expandedAlbums or {}
+  local songs = Alb.songs(a)
+  local key = tostring(a.id)
+  local open = (filter ~= '') or state.expandedAlbums[key]
+  local tx, ty = ImGui.GetCursorScreenPos(ctx)
+  local availA = ImGui.GetContentRegionAvail(ctx) or 0
+  local kind = (a.art == 'ep') and 'EP' or 'Album'
+  local tail = ('%s \u{b7} %d song%s'):format(kind, #songs, #songs == 1 and '' or 's')
+  ImGui.PushFont(ctx, FONT, K.FONT_SMALL)
+  local tailW = ImGui.CalcTextSize(ctx, tail) or 0
+  ImGui.PopFont(ctx)
+  if ImGui.Selectable(ctx, '##cpalb_' .. key, false, 0, 0, 0) then
+    state.expandedAlbums[key] = not state.expandedAlbums[key]
+  end
+  local dl = ImGui.GetWindowDrawList(ctx)
+  UI.disclosure(dl, tx, ty + 5, open, CP_COLORS.textDim)
+  ImGui.PushFont(ctx, FONT_BOLD, K.FONT_SIZE)
+  ImGui.DrawList_AddText(dl, tx + 18, ty, CP_COLORS.text,
+                         UI.ellipsisEnd(a.titel or '?', math.max(20, availA - 18 - tailW - 10)))
+  ImGui.PopFont(ctx)
+  ImGui.PushFont(ctx, FONT, K.FONT_SMALL)
+  ImGui.DrawList_AddText(dl, tx + availA - tailW, ty + 3, CP_COLORS.textDim, tail)
+  ImGui.PopFont(ctx)
+  if open then
+    ImGui.Indent(ctx, 14)
+    ImGui.Dummy(ctx, 0, 2)
+    -- A quiet first entry, not a big button (the founder, 2026-11-24): it is
+    -- one of the ways into the album, the songs below are the others.
+    ImGui.PushStyleColor(ctx, ImGui.Col_Text(), CP_COLORS.accent)
+    if ImGui.Selectable(ctx, 'Open the ' .. (a.art == 'ep' and 'EP' or 'album') ..
+                        ' session  \u{2192}##cpalbopen_' .. key, false, 0, 0, 0) then
+      Alb.bind(a)
+    end
+    ImGui.PopStyleColor(ctx)
+    for _, sg in ipairs(songs) do
+      if sg.prod then UI.pickerProdRow(sg.prod, ('%d. '):format(sg.position)) end
+    end
+    ImGui.Unindent(ctx, 14)
+    ImGui.Dummy(ctx, 0, 4)
+  end
+end
+
+-- ── new comments by themselves (founder's wish after the final test) ────────
+--
+-- Until 2026-11-24 a comment written in the browser reached REAPER only when
+-- someone pressed "Sync comments". Now the open version is asked again every
+-- K.POLL_SECS, quietly -- and the request runs DETACHED (Upd.launch, the same
+-- way the update check and the covers come down), because every other request
+-- here blocks the window while curl runs: a blocking look every 45 s would be a
+-- stutter every 45 s, at a moment nobody asked for anything.
+--
+-- How it knows the answer is complete: a detached curl leaves no exit code and
+-- no status line, but the answer is one JSON object, and a JSON object is not
+-- valid until its last brace has arrived. A body that decodes is whole; one
+-- that does not is still coming (or never will -- then the deadline ends it).
+-- Anything that is not a good answer is dropped without a word: this is a
+-- convenience, and "Sync comments" is still there for now and for the reason.
+--
+-- Only when it can matter and cannot get in the way: the window is on screen
+-- and shows a production, nothing else is talking to the server, nobody is
+-- typing a reply. Only the open version (in an album: the song under the edit
+-- cursor). And nothing on the ruler is touched unless something changed --
+-- placing the markers again is an undo point, and one every 45 s for nothing
+-- would bury his own.
+K.POLL_SECS     = 45
+K.POLL_DEADLINE = 25    -- curl's own --max-time is 20
+
+-- Comparable form of a comment list: what would change on screen.
+function Net.cmtPrint(list)
+  local rows = {}
+  for _, c in ipairs(list or {}) do
+    if c.id then
+      rows[#rows+1] = table.concat({ tostring(c.id), tostring(c.timestamp), tostring(c.parent_id),
+                                     tostring(c.text), tostring(c.author), tostring(c.author_type),
+                                     tostring(c.can_delete) }, '\1')
+    end
+  end
+  table.sort(rows)
+  return table.concat(rows, '\2'), #rows
+end
+
+-- What is on screen now, as the same comparable form.
+function Net.cmtNow(pid)
+  if Alb.active() then
+    local d = Alb.loadData()[pid]
+    return Net.cmtPrint(d and d.comments or {})
+  end
+  return Net.cmtPrint(loadCommentsCache())
+end
+
+-- Nothing in the way. Read every frame, so only cheap questions.
+function Net.pollQuiet()
+  local u = state.up
+  return not (state.syncInProgress or state.syncRequested
+              or Up.busy() or (u and u.pending)
+              or Alb.busy() or Alb.syncing()
+              or state.replyTo or state.replyPending or state.delPending
+              or state.versionSwitchFrom or state.pendingTrackType
+              or (state.ab and state.ab.pendingLoad))
+end
+
+function Net.pollDue()
+  if not state.token or not state.boundProductionId or state.poll then return false end
+  if state.screen ~= 'main' or UI.showingPicker() then return false end
+  -- On screen: the window drew itself a moment ago (not hidden, not a closed
+  -- docker tab, not started in the background).
+  if not state.windowVisible then return false end
+  if not state.mainShownAt or r.time_precise() - state.mainShownAt > 1.5 then return false end
+  if not Net.pollQuiet() then return false end
+  local now = os.time()
+  if state.lastSyncAt and now - state.lastSyncAt < K.POLL_SECS then return false end
+  if state.pollAt and now - state.pollAt < K.POLL_SECS then return false end
+  return true
+end
+
+function Net.pollLaunch()
+  local pid, vid = state.boundProductionId, state.selectedVersionId
+  local out = tmpPath('cmtpoll.json')
+  deleteFile(out)
+  local url = state.apiUrl .. '/reaper/comments?production_id=' .. pid
+  if vid and vid ~= '' then url = url .. '&version_id=' .. vid end
+  local lines = { '--silent', '--connect-timeout 10', '--max-time 20', '--request GET' }
+  for k, v in pairs(authHeaders()) do
+    lines[#lines+1] = 'header = "' .. cfgQ(k .. ': ' .. v) .. '"'
+  end
+  lines[#lines+1] = 'output = "' .. cfgQ(out) .. '"'
+  lines[#lines+1] = 'url = "' .. cfgQ(url) .. '"'
+  state.pollAt = os.time()
+  local cfg = Upd.launch(lines, 'cmtpoll.cfg')
+  if not cfg then return end
+  state.poll = { cfg = cfg, out = out, pid = pid, vid = vid,
+                 album = Alb.active(), started = r.time_precise() }
+end
+
+function Net.pollEnd(job)
+  deleteFile(job.cfg); deleteFile(job.out)
+  state.poll = nil
+end
+
+-- Four times a second while one is out: one io.open.
+function Net.pollCheck()
+  local job = state.poll
+  if not job then return end
+  local now = r.time_precise()
+  if job.lastLook and now - job.lastLook < 0.25 then return end
+  job.lastLook = now
+  local body = readFile(job.out)
+  local resp = nil
+  if body and body ~= '' then
+    local ok, t = pcall(json.decode, body)
+    if ok and type(t) == 'table' then resp = t end
+  end
+  if resp then
+    Net.pollEnd(job)
+    pcall(Net.pollApply, job, resp)
+  elseif now - job.started > K.POLL_DEADLINE then
+    Net.pollEnd(job)
+  end
+end
+
+-- The answer, if it still belongs to what is on screen and says something new.
+function Net.pollApply(job, resp)
+  if resp.ok == false or type(resp.comments) ~= 'table' then return end
+  if state.boundProductionId ~= job.pid or (job.album and true or false) ~= Alb.active() then return end
+  if (state.selectedVersionId or '') ~= (job.vid or '') then return end
+  if job.vid and job.vid ~= '' and resp.version and resp.version.id ~= job.vid then return end
+  if not Net.pollQuiet() then return end
+  apiNoteFeatures(resp)
+  state.lastSyncAt = os.time()
+  -- A version uploaded in the browser meanwhile: its pill appears; the player
+  -- stays on the one he has open. And a list not known yet is taken as it is
+  -- -- also an empty one: on a project just opened, for a production without
+  -- a version, "0 versions" was read as "0, as before", nothing was applied,
+  -- and the page kept a player and "Set to edit cursor" for a version that
+  -- does not exist (preview worker, 2026-11-25; UI.ohneVersion).
+  if type(resp.versions) == 'table'
+     and (state.versionsForId ~= job.pid or #resp.versions ~= #(state.versions or {})) then
+    state.versions, state.versionsForId = resp.versions, job.pid
+  end
+  local before = Net.cmtNow(job.pid)
+  local after = Net.cmtPrint(resp.comments)
+  -- Whether the player already shows this version. Not so on a project just
+  -- opened (nothing loaded yet) -- then the answer is put on screen like a
+  -- sync, which is what "comes by itself" has to mean on the first look too.
+  local shown = state.waveformForId == job.pid
+                and state.versionId == (resp.version and resp.version.id)
+  if before == after and shown then return end
+  local had = {}
+  if Alb.active() then
+    local d = Alb.loadData()[job.pid]
+    for _, c in ipairs(d and d.comments or {}) do if c.id then had[c.id] = true end end
+  else
+    for _, c in ipairs(loadCommentsCache()) do if c.id then had[c.id] = true end end
+  end
+  local fresh = 0
+  for _, c in ipairs(resp.comments) do if c.id and not had[c.id] then fresh = fresh + 1 end end
+  if job.album then
+    Alb.syncSong(job.pid, job.vid, resp)
+  else
+    doSync(resp)
+  end
+  if shown then
+    state.syncStatus = Markers.syncLine(fresh, #resp.comments)
+  end
+end
+
+function Net.pollTick()
+  Net.pollCheck()
+  if Net.pollDue() then Net.pollLaunch() end
 end
 
 local function loop()
@@ -11877,6 +14179,9 @@ local function loop()
   -- ...and pick the files up once the detached curl is done with them. Costs a
   -- single io.open four times a second, and only while one is running.
   if state.art and state.art.job then pcall(Art.poll) end
+  -- New comments by themselves: a detached look at the open version every
+  -- K.POLL_SECS while the window is on screen (Net.pollTick).
+  pcall(Net.pollTick)
 
   -- Updates: asks GitHub at most once a day, watches our own file the rest of
   -- the time, and carries out a restart the UI asked for. All of it detached or
@@ -11898,6 +14203,11 @@ local function loop()
   -- gets painted first. It blocks while it runs, which is exactly why it must
   -- not run inside the frame that is being drawn.
   if state.up and state.up.pending then pcall(UI.uploadPump) end
+  -- The album session: follows the edit cursor, loads its songs one per frame
+  -- and drives an album render song by song.
+  pcall(Alb.tick)
+  -- The mixes of one song rendered region by region (UI.mixRenderBegin), with the album's loop.
+  if state.mixJob then pcall(Alb.renderStep, state.mixJob) end
 
   -- A/B deferred load: let one "loading…" frame paint, THEN run the blocking
   -- download + track build (curl can freeze the UI for a couple of seconds).
@@ -11983,6 +14293,8 @@ local function loop()
     -- other window inherits it.
     if padVar then ImGui.PopStyleVar(ctx, 1) end
     if visible then
+      -- For the quiet comment look (Net.pollDue): the window is really drawn.
+      state.mainShownAt = r.time_precise()
       -- Track dock state so next frame picks the right flags/size, and persist
       -- the docker id so the window reopens where the user left it.
       --
@@ -12095,6 +14407,7 @@ local function loop()
           elseif state.screen == 'settings' then UI.settings()
           elseif state.screen == 'about'    then UI.about()
           elseif state.screen == 'upload'   then UI.upload()
+          elseif state.screen == 'album'    then UI.album()
           elseif state.screen == 'deps'     then UI.deps()
           elseif state.screen == 'main'     then UI.main()
           end
@@ -12156,7 +14469,7 @@ local function loop()
         ImGui.EndChild(ctx)
       end
       -- Last thing in the window, so it covers everything that was drawn.
-      if UI.busy() then UI.busyOverlay() end
+      if UI.busy() then UI.busyOverlay() else UI.notizDialog() end
       pcall(UI.keysToReaper)
       ImGui.End(ctx)
     end
@@ -12201,6 +14514,8 @@ r.atexit(function()
     deleteFile(job.cfg); deleteFile(job.sh)
     deleteFile(job.out); deleteFile(job.done)
   end)
+  -- The quiet comment look carries the same header in its config.
+  pcall(function() if state.poll then Net.pollEnd(state.poll) end end)
 end)
 
 -- ══════════════════════════════════════════════════════════════════════════════
