@@ -55,11 +55,16 @@ MIT licensed. The full text, the third-party notices and a list of everything th
 }</description>
         <link rel="website">https://cueport.app</link>
       </metadata>
-      <version name="1.40.0" author="CuePort" time="2026-11-30T05:59:25Z">
+      <version name="1.40.1" author="CuePort" time="2026-11-30T00:00:00Z">
         <changelog><![CDATA[
-CuePort Sync 1.40.0
+CuePort Sync 1.40.1
 
 Only one version is listed here, and it is the one that is really on the server. Older builds are not kept, so listing them would offer downloads that cannot be delivered.
+
+FIXED IN 1.40.1
+
+- A mix or track added in the browser while the script was open did not show up in the script, so you could not render into it. Opening the upload page and pressing Sync now fetch the production's tracks again. If that fetch fails, the tracks you had stay as they were.
+- With many mixes, the track switcher above the player ran its names into each other. When they do not fit, the tracks now show as a wrapping row of pills; tracks without a version are faded and cannot be picked.
 
 WHAT CHANGED IN 1.40.0
 

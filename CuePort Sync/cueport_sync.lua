@@ -1,5 +1,5 @@
 -- @description CuePort Sync
--- @version 1.40.0
+-- @version 1.40.1
 -- @author CuePort
 -- @website https://cueport.app
 -- @about
@@ -88,7 +88,7 @@
 
 local K = {}
 
-K.VERSION            = '1.40.0'
+K.VERSION            = '1.40.1'
 -- CuePort's own API address. Until v1.38 the script talked to the older
 -- workers.dev address of the same service; that one stays up for copies of the
 -- script that have not updated yet, so nobody is cut off by this change.
@@ -2613,18 +2613,24 @@ function Upd.poll()
   end
 end
 
-local function loadProductions()
-  state.productionsFetching = true
-  state.productionsError = nil
+-- `quiet`: a refresh in passing (Sync, opening the upload page) so that a mix or a track the
+-- studio added while the script was open turns up (the founder, 2026-11-30: "a mix created in an
+-- existing production is not in the script"). It never shows the list's loading or error state:
+-- on a failure the list on hand stays as it is.
+local function loadProductions(quiet)
+  if not quiet then
+    state.productionsFetching = true
+    state.productionsError = nil
+  end
   local list, err = apiProductions()
-  state.productionsFetching = false
+  if not quiet then state.productionsFetching = false end
   if err == 'unauthorized' then
     state.errorMsg = 'Token is no longer valid — please reconnect.'
     logout()
     return
   end
   if err then
-    state.productionsError = err
+    if not quiet then state.productionsError = err end
     return
   end
   state.productions = list
@@ -6077,7 +6083,10 @@ end
 -- item that claims it) while its paint has to happen AFTER it (the Selectable
 -- paints its hover highlight over whatever was drawn before, which is what hid
 -- these pills behind it).
-function UI.pillPaint(dl, x, y, w, h, label, active, hovered)
+-- `dim`: a kind with nothing in it yet, shown but not pressable -- the same
+-- faded text as the switch's disabled halves, and no hover.
+function UI.pillPaint(dl, x, y, w, h, label, active, hovered, dim)
+  if dim then hovered = false end
   local bg = active and CP_COLORS.accentStrong or (hovered and CP_COLORS.hover or CP_COLORS.card)
   ImGui.DrawList_AddRectFilled(dl, x, y, x + w, y + h, bg, h / 2)
   if not active then
@@ -6085,16 +6094,17 @@ function UI.pillPaint(dl, x, y, w, h, label, active, hovered)
   end
   local tw, th = ImGui.CalcTextSize(ctx, label)
   ImGui.DrawList_AddText(dl, x + (w - tw) / 2, y + (h - th) / 2,
-                         active and CP_COLORS.onAccent or CP_COLORS.text, label)
+                         active and CP_COLORS.onAccent
+                           or (dim and CP_COLORS.sectionText or CP_COLORS.text), label)
 end
 
-function UI.pill(id, label, active, w, h)
+function UI.pill(id, label, active, w, h, dim)
   h = h or 22
   local x, y = ImGui.GetCursorScreenPos(ctx)
   local hit  = ImGui.InvisibleButton(ctx, id, w, h)
   UI.pillPaint(ImGui.GetWindowDrawList(ctx), x, y, w, h, label, active,
-               ImGui.IsItemHovered(ctx))
-  return hit
+               ImGui.IsItemHovered(ctx), dim)
+  return hit and not dim
 end
 
 -- A compact badge: a dot, a word, a rounded outline. Drawn rather than
@@ -6766,7 +6776,7 @@ function UI.menuItems()
       state.showPickerOverride = false
     end)
     if state.boundProductionId and not state.syncInProgress then
-      add('##m_sync', UI.syncLabel(), nil, function() doSync() end)
+      add('##m_sync', UI.syncLabel(), nil, function() UI.syncPress() end)
     end
     add('##m_change', 'Change production', { active = onPicker }, function()
       state.showPickerOverride = true
@@ -7225,6 +7235,14 @@ end
 -- thread nearly every time.
 -- What the one sync button is called: in an album project it fetches every
 -- song (doSync -> Alb.syncAll), and says so.
+-- A press on Sync (the button, the menu, the pill): also fetches the production list again, quietly,
+-- so a mix or track added in the browser since turns up (2026-11-30). Not inside doSync, which runs
+-- on every version switch and bind as well; an album fetches its own list (Alb.syncAll).
+function UI.syncPress()
+  if not Alb.active() then loadProductions(true) end
+  doSync()
+end
+
 function UI.syncLabel()
   -- An EP says EP here too, like its page does (preview worker, 2026-11-25).
   if not Alb.active() then return 'Sync comments' end
@@ -9736,8 +9754,34 @@ function UI.versionRow(trailing, trailingW)
     paired, trailX = UI.pairOnRow(availT, 0, 0, trailingW,
                                   math.max(160, UI.segmentedMinW(labels)))
   end
-  local segW = paired and math.min(360, math.max(160, trailX - 12)) or math.min(360, availT)
-  local pick = UI.segmented('##cpvtype', labels, activeIdx, segW, off)
+  -- More kinds than the switch can hold whole (the studio's tracks plus every
+  -- further mix: seven ran their labels into each other in REAPER, 2026-11-30)
+  -- become pills that wrap, like the upload page's. The button beside then
+  -- takes a line of its own.
+  local pick
+  if UI.segmentedMinW(labels) > availT then
+    paired = false
+    ImGui.PushFont(ctx, FONT, K.FONT_SMALL)
+    local used, first = 0, true
+    for i, l in ipairs(labels) do
+      local w = math.max(34, ImGui.CalcTextSize(ctx, l) + 20)
+      if first then
+        used, first = w, false
+      elseif used + 6 + w <= availT then
+        ImGui.SameLine(ctx, 0, 6)
+        used = used + 6 + w
+      else
+        used = w
+      end
+      if UI.pill('##cpvtype_' .. tostring(types[i]), l, i == activeIdx, w, nil, off[i]) then
+        pick = i
+      end
+    end
+    ImGui.PopFont(ctx)
+  else
+    local segW = paired and math.min(360, math.max(160, trailX - 12)) or math.min(360, availT)
+    pick = UI.segmented('##cpvtype', labels, activeIdx, segW, off)
+  end
   if pick and types[pick] and types[pick] ~= curType then
     UI.switchVersion(UI.newestOfType(list, types[pick]))
   end
@@ -10310,7 +10354,7 @@ function UI.bound()
       -- Quiet since the comments come in by themselves (Net.pollTick): this is
       -- "now", not the next step (the founder's review, 2026-11-24).
       if UI.quietButton(UI.syncLabel() .. '##dosync',
-                        math.max(90, math.min(200, syncAvail - syncTail))) then doSync() end
+                        math.max(90, math.min(200, syncAvail - syncTail))) then UI.syncPress() end
       if state.lastSyncAt then
         ImGui.SameLine(ctx, 0, 10)
         ImGui.PushFont(ctx, FONT, K.FONT_SMALL)
@@ -11109,6 +11153,9 @@ end
 -- sent (rendered or chosen, then left) stays: that is work in progress.
 function UI.uploadOpen()
   if Alb.active() then state.screen = 'album'; return end
+  -- The kinds on this page come from the production list; a mix created in the browser while the
+  -- script was open would be missing until a restart. One quiet fetch on the way in.
+  loadProductions(true)
   local u = state.up
   if u and UI.uploadSent() and not Up.busy() and not u.pending then
     if state.upload and state.upload.phase == 'done' then
@@ -12231,7 +12278,7 @@ function Pill.openMenu()
   Pill.drag = nil
 
   if sel == 1 then
-    if canSync then doSync() end
+    if canSync then UI.syncPress() end
   elseif sel == 2 then
     state.windowVisible = true
     state.showPickerOverride = true
@@ -12475,7 +12522,7 @@ function Pill.renderFloating()
       local canSync = state.boundProductionId and not state.syncInProgress
       local syncLabel = state.syncInProgress and 'Syncing…' or UI.syncLabel()
       if canSync then
-        if ImGui.Selectable(ctx, syncLabel, false) then doSync() end
+        if ImGui.Selectable(ctx, syncLabel, false) then UI.syncPress() end
       else
         ImGui.PushStyleColor(ctx, ImGui.Col_Text(), CP_COLORS.textDim)
         ImGui.Selectable(ctx, syncLabel, false,
