@@ -24,7 +24,7 @@ Reaper integration for CuePort. The comments on a production, the artist's and t
 - A/B compare against the uploaded version, routed past the master so the finished bounce stays uncolored\par
 - Render straight from Reaper and send it back as a new version in one press, without the browser\par
 - Album sessions: one project for a whole album or EP, one region per song, rendered and sent in one go\par
-- Mixes such as an Extended Mix or Radio Edit as tracks of their own, rendered from named regions\par
+- Mixes such as an Extended Mix or Radio Edit as tracks of their own; any region of the project can go up as a version of a track or as a new mix\par
 - The render settings are borrowed for the one pass and put back byte for byte afterwards\par
 - The finished render is shown to you first, with its length, its waveform and anything that looks off\par
 - Light and dark like the studio portal, or following Reaper's theme, in the portal's nine brand colors\par
@@ -55,11 +55,19 @@ MIT licensed. The full text, the third-party notices and a list of everything th
 }</description>
         <link rel="website">https://cueport.app</link>
       </metadata>
-      <version name="1.40.2" author="CuePort" time="2026-11-30T21:00:25Z">
+      <version name="1.41.0" author="CuePort" time="2026-11-30T22:00:00Z">
         <changelog><![CDATA[
-CuePort Sync 1.40.2
+CuePort Sync 1.41.0
 
 Only one version is listed here, and it is the one that is really on the server. Older builds are not kept, so listing them would offer downloads that cannot be delivered.
+
+NEW IN 1.41.0
+
+- Render regions: the upload page lists every region of the project, and for each one you pick where it goes: a track of the song, a further mix, a new mix named after the region, or Do not render (the default). A region named "Original" or like a mix is set for you. The choice is kept in the project and sticks to the region when you rename or move it. One press renders the chosen regions and uploads each into its track; new mixes are created first. Before, only regions named like an existing mix were picked up, so a song with one track could not get mixes from regions at all.
+
+FIXED IN 1.41.0
+
+- In an album session, a song whose album uses a further mix (an Extended Mix, say) showed the comments and ruler markers of its handed-over track. The script now opens each song in the track the album uses for it, also right after an album render into that mix.
 
 FIXED IN 1.40.2
 

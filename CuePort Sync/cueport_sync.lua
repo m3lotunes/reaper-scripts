@@ -1,5 +1,5 @@
 -- @description CuePort Sync
--- @version 1.40.2
+-- @version 1.41.0
 -- @author CuePort
 -- @website https://cueport.app
 -- @about
@@ -88,7 +88,7 @@
 
 local K = {}
 
-K.VERSION            = '1.40.2'
+K.VERSION            = '1.41.0'
 -- CuePort's own API address. Until v1.38 the script talked to the older
 -- workers.dev address of the same service; that one stays up for copies of the
 -- script that have not updated yet, so nobody is cut off by this change.
@@ -11806,37 +11806,102 @@ function UI.upload()
 
 end
 
--- ── Mixes from regions ──────────────────────────────────────────────────────
--- A song with further mixes (Extended Mix, Radio Edit ...; feature `mixe`) can be rendered in one go: one region
--- per mix, named like the mix ("Original" or "Original Mix" -- or the first mix's own name -- for the handed-over
--- track). Each matched region is rendered like a time selection over its bounds and goes up as a new version of
--- its mix, through the album session's loop (Alb.renderStep). A region whose name no mix of the song has yet can
--- become one ("Create mix"). The card shows only when at least one region matches, so a project whose regions
--- are verses and choruses never sees it. Not in an album session (there the album decides each song's mix).
-function UI.mixPlan(p)
+-- ── Render regions ──────────────────────────────────────────────────────────
+-- Every region of the project, and for each one where it goes: a track of the song (the handed-over one, a further
+-- mix like Extended Mix or Radio Edit, any other track of the run), a new mix under the region's name, or nowhere.
+-- The founder's design of 2026-11-30: until then only regions NAMED like a mix were picked up, and a project with
+-- one track and several versions in regions could not get them up at all. The name is now only a suggestion
+-- ("Original" or a mix's name sets the choice), everything else starts at "Do not render", so verses and choruses
+-- never go up by accident. The choice is kept in the project, per production, against the region's GUID (the
+-- same key the album session uses, so renaming or moving a region keeps it). Rendering runs through the album
+-- session's loop (Alb.renderStep with job.mixe): each region like a time selection over its bounds, uploaded as
+-- a new version of its track. Not in an album session (there the album decides each song's mix).
+K.RGN_MAP_KEY = 'region_map'   -- per project: { production_id, regions = { [regionKey] = 'skip' | 'new' | track } }
+
+-- The tracks a region can go to, in the song's order, with the names they carry everywhere else.
+function UI.rgnTargets(p)
+  local out = {}
+  for _, tt in ipairs(UI.trackOrder(p)) do out[#out+1] = { key = tt, label = UI.versionTypeLabel(tt, p) } end
+  return out
+end
+
+-- What a region's name suggests: a mix of that name, or the handed-over track for "Original", "Original Mix" or
+-- the first mix's own name, or a track called like that ("Instrumental"). nil when the name says nothing.
+function UI.rgnSuggest(p, name)
+  local n = Alb.norm(name, true)
+  if n == '' then return nil end
+  for _, m in ipairs(UI.mixe(p)) do if Alb.norm(m.name) == n then return m.track_type end end
+  local haupt = (type(p.hauptmix_name) == 'string' and p.hauptmix_name ~= '') and p.hauptmix_name or 'Original Mix'
+  if n == Alb.norm(haupt) or n == 'original' or n == 'original mix' then return UI.lieferType(p) end
+  for _, t in ipairs(UI.rgnTargets(p)) do if Alb.norm(t.label) == n then return t.key end end
+  return nil
+end
+
+function UI.rgnLoad(p)
+  local raw = getProjExt(K.RGN_MAP_KEY)
+  if not raw or raw == '' then return {} end
+  local ok, t = pcall(json.decode, raw)
+  if not ok or type(t) ~= 'table' or t.production_id ~= p.id or type(t.regions) ~= 'table' then return {} end
+  return t.regions
+end
+
+function UI.rgnSet(p, key, choice)
+  local map = UI.rgnLoad(p)
+  local regions = { _ = 'skip' }   -- keeps the JSON an object even when nothing else is in it
+  for k, v in pairs(map) do regions[k] = v end
+  regions[key] = choice
+  setProjExt(K.RGN_MAP_KEY, json.encode({ production_id = p.id, regions = regions }))
+end
+
+-- The rows of the card: every region (all ruler lanes), in time order, with its choice and where that came from
+-- ('saved', 'name' or nil for the default).
+function UI.rgnRows(p)
   p = p or state.boundProduction
-  if not p or Alb.active() or not (state.apiFeatures and state.apiFeatures.mixe) then return nil end
+  if not p or Alb.active() then return nil end
   local okR, regs = pcall(Alb.allRegions)
   if not okR or type(regs) ~= 'table' or #regs == 0 then return nil end
-  local byName = {}
-  for _, m in ipairs(UI.mixe(p)) do byName[Alb.norm(m.name)] = { kind = m.track_type, label = m.name } end
-  local haupt = (type(p.hauptmix_name) == 'string' and p.hauptmix_name ~= '') and p.hauptmix_name or 'Original Mix'
-  local first = { kind = UI.lieferType(p), label = haupt }
-  for _, n in ipairs({ Alb.norm(haupt), 'original', 'original mix' }) do
-    if not byName[n] then byName[n] = first end
-  end
-  local known, unknown, seen = {}, {}, {}
+  local map, valid = UI.rgnLoad(p), {}
+  for _, t in ipairs(UI.rgnTargets(p)) do valid[t.key] = true end
+  local canNew = state.apiFeatures and state.apiFeatures.mixe
+  local rows = {}
   for _, rg in ipairs(regs) do
-    local n = Alb.norm(rg.name, true)
-    if n ~= '' and not seen[n] then
-      seen[n] = true
-      local e = byName[n]
-      if e then known[#known+1] = { region = rg, kind = e.kind, label = e.label }
-      else unknown[#unknown+1] = { region = rg, name = Alb.cleanTitle(rg.name) } end
+    local name = Alb.cleanTitle(rg.name)
+    local row = { region = rg, key = rg.key, name = name }
+    local saved = map[rg.key]
+    if saved == 'skip' or (saved and valid[saved]) then
+      row.choice, row.why = saved, 'saved'
+    elseif saved == 'new' and canNew and name ~= '' then
+      -- A new mix chosen before: once it exists, the region goes to it.
+      row.choice, row.why = UI.rgnSuggest(p, name) or 'new', 'saved'
+    else
+      local s = UI.rgnSuggest(p, name)
+      row.choice, row.why = s or 'skip', s and 'name' or nil
+    end
+    rows[#rows+1] = row
+  end
+  return rows
+end
+
+-- What stops a render: two regions into one track (the second would overtake the first as a new version at once).
+function UI.rgnProblems(p, rows)
+  local seen, out = {}, {}
+  for _, row in ipairs(rows or {}) do
+    if row.choice ~= 'skip' then
+      local tk = (row.choice == 'new') and ('new:' .. Alb.norm(row.name)) or row.choice
+      if seen[tk] then
+        local label = (row.choice == 'new') and ('the new mix "' .. row.name .. '"') or UI.versionTypeLabel(row.choice, p)
+        out[#out+1] = ('Two regions go to %s. Pick another track for one of them.'):format(label)
+      end
+      seen[tk] = true
     end
   end
-  if #known == 0 then return nil end
-  return { known = known, unknown = unknown }
+  return out
+end
+
+function UI.rgnCount(rows)
+  local n = 0
+  for _, row in ipairs(rows or {}) do if row.choice ~= 'skip' then n = n + 1 end end
+  return n
 end
 
 function UI.mixBusy()
@@ -11849,28 +11914,59 @@ function UI.mixJobLine()
   if not job then return nil end
   local it = job.list[job.i]
   if job.phase == 'render' and it then
-    return ('Mix %d of %d: %s -- rendering...'):format(job.i, #job.list, it.title)
+    return ('Region %d of %d: %s -- rendering...'):format(job.i, #job.list, it.title)
   elseif job.phase == 'upload' and it then
-    return ('Mix %d of %d: %s -- %s'):format(job.i, #job.list, it.title, Up.progressLine() or '')
+    return ('Region %d of %d: %s -- %s'):format(job.i, #job.list, it.title, Up.progressLine() or '')
   elseif job.phase == 'finish' then
     return 'Finishing...'
   elseif job.phase == 'stopped' then
     return 'Stopped: ' .. tostring(job.error)
   elseif job.phase == 'done' then
-    return ('%d of %d mixes uploaded%s.'):format(#job.done, #job.list, job.cancelled and ' (cancelled)' or '')
+    return ('%d of %d regions uploaded%s.'):format(#job.done, #job.list, job.cancelled and ' (cancelled)' or '')
   end
   return nil
 end
 
-function UI.mixRenderBegin(plan, notify)
+-- A new mix at the server (POST /reaper/mix). Returns its track kind, or nil and why.
+function UI.mixCreate(p, name)
+  local res, err = Alb.post((Up.base()), '/reaper/mix', { production_id = p.id, name = name })
+  if not res then return nil, err end
+  local m = res.mix
+  if type(m) ~= 'table' or type(m.id) ~= 'string' or m.id == '' then return nil, 'no mix in the answer' end
+  -- Into the production we hold, so the label and the track switcher know it before the list comes again.
+  p.mixe = type(p.mixe) == 'table' and p.mixe or {}
+  local have = false
+  for _, x in ipairs(p.mixe) do if x.id == m.id then have = true end end
+  if not have then p.mixe[#p.mixe+1] = { id = m.id, name = m.name or name, position = m.position } end
+  return m.track_type or ('mix:' .. m.id)
+end
+
+-- The press: new mixes first (a failure stops before anything is rendered), then the loop.
+function UI.mixRenderBegin(rows, notify)
   local p = state.boundProduction
-  if not p or not plan or UI.mixBusy() or Up.busy() then return nil end
-  local list = {}
-  for i, k in ipairs(plan.known) do
-    -- title: the mix, for messages ("Radio Edit: ..."); fileTitle: the song, for the file name the portals show
-    -- ("QA (Radio Edit v1).flac", as a normal render) -- until 2026-11-30 the region name stood there twice.
-    list[#list+1] = { pid = p.id, vkey = tostring(p.id) .. '_m' .. i, title = k.label, fileTitle = p.title,
-                      start = k.region.start, stop = k.region.stop, trackType = k.kind }
+  if not p or not rows or UI.mixBusy() or Up.busy() then return nil end
+  if #UI.rgnProblems(p, rows) > 0 then return nil end
+  local list, made = {}, false
+  for _, row in ipairs(rows) do
+    if row.choice ~= 'skip' then
+      local tt = row.choice
+      if tt == 'new' then
+        local t2, err = UI.mixCreate(p, row.name)
+        if not t2 then
+          UI.setStatus(('Could not create the mix "%s": %s'):format(row.name, tostring(err)), true)
+          return nil
+        end
+        tt, made = t2, true
+        UI.rgnSet(p, row.key, tt)
+      end
+      -- title: the track, for the lines on screen; fileTitle: the song, for the file name the portals show.
+      list[#list+1] = { pid = p.id, title = UI.versionTypeLabel(tt, p), fileTitle = p.title,
+                        start = row.region.start, stop = row.region.stop, trackType = tt }
+    end
+  end
+  if made then
+    state.noteSpurNames(state.productions)
+    pcall(loadProductions, true)
   end
   if #list == 0 then return nil end
   state.mixJob = { mixe = true, list = list, i = 1, phase = 'render', notify = notify and true or false,
@@ -11895,36 +11991,69 @@ function UI.mixRetry()
   job.error, job.resumable = nil, nil
 end
 
--- A region name the song has no mix for yet becomes one (POST /reaper/mix); the list is fetched again so the
--- new mix shows everywhere.
-function UI.mixCreate(name)
-  local p = state.boundProduction
-  if not p then return end
-  local res, err = Alb.post((Up.base()), '/reaper/mix', { production_id = p.id, name = name })
-  if not res then UI.setStatus('Could not create the mix: ' .. tostring(err), true); return end
-  UI.setStatus(res.neu and ('Mix "' .. tostring(name) .. '" created.') or ('The song already has "' .. tostring(name) .. '".'))
-  loadProductions()
+-- One region: its name and bounds, and the choice on the right.
+function UI.rgnRow(p, row, targets, canNew, busy)
+  ImGui.PushID(ctx, row.key)
+  local avail = ImGui.GetContentRegionAvail(ctx) or 0
+  local comboW = math.max(120, math.min(220, avail * 0.5))
+  local x0 = ImGui.GetCursorPosX(ctx)
+  local label = row.name ~= '' and row.name or ('Region ' .. tostring(row.region.num))
+  local fits = avail >= comboW + 80
+  ImGui.Text(ctx, UI.ellipsisEnd(label, fits and math.max(60, avail - comboW - 14) or avail))
+  if fits then ImGui.SameLine(ctx, x0 + math.max(0, avail - comboW)) end
+  ImGui.SetNextItemWidth(ctx, math.min(comboW, avail))
+  local preview = 'Do not render'
+  if row.choice == 'new' then preview = 'New mix "' .. row.name .. '"'
+  elseif row.choice ~= 'skip' then preview = UI.versionTypeLabel(row.choice, p) end
+  if busy then ImGui.BeginDisabled(ctx) end
+  if ImGui.BeginCombo(ctx, '##rgnpick', preview) then
+    if ImGui.Selectable(ctx, 'Do not render##skip', row.choice == 'skip') then UI.rgnSet(p, row.key, 'skip') end
+    for _, t in ipairs(targets) do
+      if ImGui.Selectable(ctx, t.label .. '##t_' .. t.key, row.choice == t.key) then UI.rgnSet(p, row.key, t.key) end
+    end
+    -- A new mix only under a name the song does not have yet (that one is in the list above).
+    if canNew and row.name ~= '' and not UI.rgnSuggest(p, row.name) then
+      if ImGui.Selectable(ctx, ('New mix "%s"##new'):format(row.name), row.choice == 'new') then UI.rgnSet(p, row.key, 'new') end
+    end
+    ImGui.EndCombo(ctx)
+  end
+  if busy then ImGui.EndDisabled(ctx) end
+  ImGui.PushFont(ctx, FONT, K.FONT_SMALL)
+  ImGui.TextDisabled(ctx, ('%s - %s'):format(Alb.time(row.region.start), Alb.time(row.region.stop)))
+  ImGui.PopFont(ctx)
+  ImGui.PopID(ctx)
+  ImGui.Dummy(ctx, 0, 3)
 end
 
 function UI.mixRegionsCard()
-  local plan = UI.mixPlan()
+  local p = state.boundProduction
+  local rows = UI.rgnRows(p)
   local job = state.mixJob
-  if not plan and not job then return end
-  UI.section('Mixes from regions')
+  if not rows and not job then return end
+  UI.section('Render regions')
   UI.cardGrid('up_mixe', nil, function()
     local running = UI.mixBusy()
-    if plan then
-      for _, k in ipairs(plan.known) do
-        UI.textDim(('%s  \u{2192}  %s  (%s to %s)'):format(k.region.name, k.label,
-          formatTimestamp(k.region.start), formatTimestamp(k.region.stop)))
+    local n = UI.rgnCount(rows)
+    -- Closed until asked for or until a region is set: a project of verses and choruses needs no list of them.
+    local open = state.rgnOpen or n > 0 or job ~= nil
+    if rows and not open then
+      UI.textDim(('%d region%s in this project. Each one can go up as a version of a track of this song, or as a new mix.')
+                 :format(#rows, #rows == 1 and '' or 's'))
+      UI.buttonRow({ { label = 'Choose regions...##rgnopen', w = 160, fn = function() state.rgnOpen = true end } })
+      return
+    end
+    local problems = {}
+    if rows then
+      local targets = UI.rgnTargets(p)
+      local canNew = state.apiFeatures and state.apiFeatures.mixe
+      for _, row in ipairs(rows) do UI.rgnRow(p, row, targets, canNew, running) end
+      problems = UI.rgnProblems(p, rows)
+      if #problems > 0 then
+        ImGui.PushStyleColor(ctx, ImGui.Col_Text(), CP_COLORS.danger)
+        for _, msg in ipairs(problems) do ImGui.TextWrapped(ctx, msg) end
+        ImGui.PopStyleColor(ctx)
       end
-      for i, x in ipairs(plan.unknown) do
-        UI.textDim(('%s  \u{2192}  no such mix yet'):format(x.region.name))
-        if not running and UI.quietButton(('Create mix "%s"##mixnew%d'):format(x.name, i), 0, K.BTN_H) then
-          UI.mixCreate(x.name)
-        end
-      end
-      ImGui.Dummy(ctx, 0, 6)
+      ImGui.Dummy(ctx, 0, 4)
     end
     local u = UI.uploadDefaults()
     if running then
@@ -11934,14 +12063,20 @@ function UI.mixRegionsCard()
         { label = 'Try again##mixretry', w = 120, primary = true, fn = UI.mixRetry },
         { label = 'Close##mixclose', w = 90, fn = function() Up.drop(); state.mixJob = nil end },
       })
-    elseif plan and not Up.busy() then
-      local n = #plan.known
-      UI.buttonRow({ { label = ('Render %d mix%s and upload##mixgo'):format(n, n == 1 and '' or 'es'), w = 240, primary = true,
-                       fn = function() UI.mixRenderBegin(plan, u.notify) end } })
+    elseif rows and not Up.busy() then
+      local btns = {}
+      if n > 0 and #problems == 0 then
+        btns[#btns+1] = { label = ('Render & upload %d region%s##mixgo'):format(n, n == 1 and '' or 's'), w = 240,
+                          primary = true, fn = function() UI.mixRenderBegin(rows, u.notify) end }
+      end
+      if n == 0 then
+        btns[#btns+1] = { label = 'Hide##rgnclose', w = 90, quiet = true, fn = function() state.rgnOpen = false end }
+      end
+      if #btns > 0 then UI.buttonRow(btns) end
     end
     local line = UI.mixJobLine()
     if line then ImGui.Dummy(ctx, 0, 4); UI.textDim(line) end
-    UI.textDim('Each region named like a mix is rendered like a time selection over its bounds (FLAC 24 bit, stereo, no tail) and goes up as a new version of that mix. Your render settings and your time selection are put back afterwards.')
+    UI.textDim('Each region set to a track is rendered like a time selection over its bounds (FLAC 24 bit, stereo, no tail) and goes up as a new version of that track. A region named "Original" or like a mix is set for you. Your render settings and your time selection are put back afterwards.')
   end)
 end
 
@@ -13104,7 +13239,7 @@ function Alb.syncSong(pid, versionId, given)
   if not given then
     state.syncInProgress = true
     state.syncStatus = 'Loading comments...'
-    resp, err = apiComments(pid, versionId)
+    resp, err = apiComments(pid, versionId, (not versionId) and Alb.songKind(pid) or nil)
     state.syncInProgress = false
   end
   if err == 'unauthorized' then
@@ -13297,6 +13432,21 @@ function Alb.songTrackType(song, tt)
     if m.id == song.mix then return m.track_type end
   end
   return tt
+end
+
+-- The track a song is shown in when no version of it is open: the one the album uses for it -- its album mix
+-- (mix_id), else its handed-over track. Asked for by kind, because without one the server opens its own default
+-- (the newest Mix / Master, else the highest version number of ANY track), and the ruler then carried the
+-- comments of another version than the one the album renders into (found 2026-11-30: after an album render into a
+-- song's Extended Mix, its markers were the handed-over track's).
+function Alb.songKind(pid)
+  for _, sg in ipairs(Alb.songs()) do
+    if sg.pid == pid then
+      local p = sg.prod or Alb.prod(pid) or {}
+      return Alb.songTrackType(sg, UI.lieferType(p))
+    end
+  end
+  return nil
 end
 
 -- `sel[pid] == false` leaves a song out; everything else is in.

@@ -413,12 +413,17 @@ it twice to remove.
   behind the handed-over track: in the player's track switch, with its own
   versions and comments, and on the upload page, where you pick it like any
   track. In an album session, a song whose album holds another of its mixes
-  renders into that mix when you render the handed-over track. **Mixes from
-  regions** on the upload page renders all mixes of a song in one go: one region
-  per mix, named like the mix ("Original" or "Original Mix" for the first one),
-  each rendered like a time selection over its bounds and uploaded as a new
-  version of that mix. A region whose name the song has no mix for yet can
-  become one with **Create mix**.
+  renders into that mix when you render the handed-over track. **Render
+  regions** on the upload page lists every region of the project and lets you
+  decide for each one where it goes: a track of the song (the handed-over one,
+  a further mix, any other track of its run), a **new mix** named after the
+  region, or **Do not render** (the default, so verses and choruses never go up
+  by accident). A region named "Original" or like one of the song's mixes is set
+  for you. Your choice is kept in the project and sticks to the region, so
+  renaming or moving it does not lose it. One press renders the chosen regions
+  one after the other, each like a time selection over its bounds, creates the
+  new mixes first and uploads each region as a new version of its track. Two
+  regions cannot go to the same track.
 
 - **Album session** (needs a CuePort that knows albums) -- one project for a
   whole album or EP, one region per song. In the picker an album or EP stands
@@ -709,7 +714,7 @@ lua5.4 test/test-probe-trackmanager.lua # 51 assertions: the track-manager probe
 lua5.4 test/test-url-safety.lua         # 52 assertions: what reaches the shell, and where the temporary files live
 lua5.4 test/test-windows-curl.lua       # 14 assertions: real curl, a real config file (runs on POSIX too)
 lua5.4 test/test-pairing-claim.lua      # 13 assertions: code pairing — the claim call, token stored, screen, error path
-lua5.4 test/test-album-session.lua      # 227 assertions: the album session -- regions to songs, ruler lanes, markers of every song, the render loop, comments that come by themselves
+lua5.4 test/test-album-session.lua      # 245 assertions: the album session -- regions to songs, ruler lanes, markers of every song, the render loop, comments that come by themselves
 ```
 
 `test-url-safety.lua` covers the seam where this script talks to the operating
