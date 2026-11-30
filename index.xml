@@ -55,11 +55,15 @@ MIT licensed. The full text, the third-party notices and a list of everything th
 }</description>
         <link rel="website">https://cueport.app</link>
       </metadata>
-      <version name="1.40.1" author="CuePort" time="2026-11-30T09:21:51Z">
+      <version name="1.40.2" author="CuePort" time="2026-11-30T21:00:25Z">
         <changelog><![CDATA[
-CuePort Sync 1.40.1
+CuePort Sync 1.40.2
 
 Only one version is listed here, and it is the one that is really on the server. Older builds are not kept, so listing them would offer downloads that cannot be delivered.
+
+FIXED IN 1.40.2
+
+- When the studio renames a song's first mix (for example to "Original Mix"), the script now uses that name for the delivery track too: in the track switcher, the version line and the uploaded file name. Before, it kept showing the plain track name.
 
 FIXED IN 1.40.1
 

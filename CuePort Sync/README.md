@@ -709,7 +709,7 @@ lua5.4 test/test-probe-trackmanager.lua # 51 assertions: the track-manager probe
 lua5.4 test/test-url-safety.lua         # 52 assertions: what reaches the shell, and where the temporary files live
 lua5.4 test/test-windows-curl.lua       # 14 assertions: real curl, a real config file (runs on POSIX too)
 lua5.4 test/test-pairing-claim.lua      # 13 assertions: code pairing — the claim call, token stored, screen, error path
-lua5.4 test/test-album-session.lua      # 198 assertions: the album session -- regions to songs, ruler lanes, markers of every song, the render loop, comments that come by themselves
+lua5.4 test/test-album-session.lua      # 227 assertions: the album session -- regions to songs, ruler lanes, markers of every song, the render loop, comments that come by themselves
 ```
 
 `test-url-safety.lua` covers the seam where this script talks to the operating

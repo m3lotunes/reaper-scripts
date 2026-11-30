@@ -1,5 +1,5 @@
 -- @description CuePort Sync
--- @version 1.40.1
+-- @version 1.40.2
 -- @author CuePort
 -- @website https://cueport.app
 -- @about
@@ -88,7 +88,7 @@
 
 local K = {}
 
-K.VERSION            = '1.40.1'
+K.VERSION            = '1.40.2'
 -- CuePort's own API address. Until v1.38 the script talked to the older
 -- workers.dev address of the same service; that one stays up for copies of the
 -- script that have not updated yet, so nobody is cut off by this change.
@@ -9424,7 +9424,15 @@ end
 -- run of versions. Until now the script opened exactly one of them (the newest
 -- mixmaster) and offered no way to any of the others, so checking a note left
 -- on the instrumental meant going to the browser for it.
-function UI.versionTypeLabel(tt)
+function UI.versionTypeLabel(tt, p)
+  -- The first mix's own name (feature `mixe`): once a song has further mixes
+  -- and the studio named its first one ("Original Mix", "Extended" ...), the
+  -- handed-over track is called that everywhere -- the same rule as the studio
+  -- and the players. `p` is the production the label is for, the open one by
+  -- default; `false` asks for the plain track name (the album session, where
+  -- one label stands for many songs).
+  local hm = UI.hauptmixName(p == nil and state.boundProduction or p, tt)
+  if hm then return hm end
   -- The studio's name for it first: the server knows what a track is called,
   -- and a name made up here would drift from the portals the first time one
   -- is renamed. English, like the rest of the script.
@@ -9436,7 +9444,17 @@ function UI.versionTypeLabel(tt)
   return (tostring(tt):gsub('^%l', string.upper))
 end
 
-Up.kindLabel = UI.versionTypeLabel
+-- The name of the first mix for the handed-over track `tt` of `p`, or nil:
+-- only while the song has further mixes and the first one carries a name.
+function UI.hauptmixName(p, tt)
+  if type(p) ~= 'table' or not tt or tostring(tt):match('^mix:') then return nil end
+  local hm = p.hauptmix_name
+  if type(hm) ~= 'string' or hm == '' or #UI.mixe(p) == 0 then return nil end
+  if tt ~= UI.lieferType(p) then return nil end
+  return hm
+end
+
+Up.kindLabel = function(tt) return UI.versionTypeLabel(tt) end
 
 function UI.versionLabel(v, long)
   if not v then return 'Version' end
@@ -13726,7 +13744,7 @@ function UI.album()
         ImGui.Text(ctx, 'Track for all songs')
         local labels, active = {}, 1
         for i, k in ipairs(kinds) do
-          labels[i] = UI.versionTypeLabel(k)
+          labels[i] = UI.versionTypeLabel(k, false)
           if k == cur then active = i end
         end
         local room = ImGui.GetContentRegionAvail(ctx)
