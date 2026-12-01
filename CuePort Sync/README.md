@@ -423,7 +423,9 @@ it twice to remove.
   renaming or moving it does not lose it. One press renders the chosen regions
   one after the other, each like a time selection over its bounds, creates the
   new mixes first and uploads each region as a new version of its track. Two
-  regions cannot go to the same track.
+  regions cannot go to the same track. With **Tell the artist** on, you can add
+  one note for all of them first, and the artist and the labels get one mail
+  for the whole run instead of one per version.
 
 - **Album session** (needs a CuePort that knows albums) -- one project for a
   whole album or EP, one region per song. In the picker an album or EP stands
@@ -706,7 +708,7 @@ lua5.4 test/test-docking.lua            # 48 assertions: dock state, the control
 lua5.4 test/test-ui-balance.lua         # 7866 assertions: every screen leaves ImGui's stacks clean
 lua5.4 test/test-narrow.lua             # 83 assertions: nothing is wider than the window
 lua5.4 test/test-update.lua             # 119 assertions: version compare, the three pre-replace checks, both install routes, restart
-lua5.4 test/test-render.lua             # 304 assertions: the render pass, the settings borrowed and put back, the upload page, render & upload in one press, a dropped connection
+lua5.4 test/test-render.lua             # 315 assertions: the render pass, the settings borrowed and put back, the upload page, render & upload in one press, a dropped connection
 lua5.4 test/test-render-probe.lua       # 39 assertions: the render probe reads without changing anything
 lua5.4 test/test-peaks-probe.lua        # 25 assertions: the peaks probe, and that it removes the track it needs
 lua5.4 test/test-probe-enums.lua        # 26 assertions: the enum probe writes nothing at all
@@ -714,7 +716,7 @@ lua5.4 test/test-probe-trackmanager.lua # 51 assertions: the track-manager probe
 lua5.4 test/test-url-safety.lua         # 52 assertions: what reaches the shell, and where the temporary files live
 lua5.4 test/test-windows-curl.lua       # 14 assertions: real curl, a real config file (runs on POSIX too)
 lua5.4 test/test-pairing-claim.lua      # 13 assertions: code pairing — the claim call, token stored, screen, error path
-lua5.4 test/test-album-session.lua      # 245 assertions: the album session -- regions to songs, ruler lanes, markers of every song, the render loop, comments that come by themselves
+lua5.4 test/test-album-session.lua      # 253 assertions: the album session -- regions to songs, ruler lanes, markers of every song, the render loop, comments that come by themselves
 ```
 
 `test-url-safety.lua` covers the seam where this script talks to the operating
@@ -802,7 +804,7 @@ touched. The same list is on the script's own **About** screen.
 | The bound production, which version of it you are looking at, and a cache of that version's comments and waveform, in the project's extension data | on binding, on switching version and on sync — this marks the project modified |
 | The edit cursor | when you click the waveform or a comment |
 | The render settings | while a render for CuePort runs — all twenty-one fields are written down first and put back straight afterwards, and a crash mid-render is repaired at the next start |
-| One audio file `cueport_render_...` beside the `.rpp` | for each render sent to CuePort; it stays unless you turn **Keep the render** off, and the A/B cleanup does not touch it |
+| One audio file per render sent to CuePort, beside the `.rpp` | named after the song, the mix, the track and the version, like the download in CuePort (`Song (Extended) - Mixmaster_V1.flac`); it stays unless you turn **Keep the render** off, and the A/B cleanup does not touch it |
 | One empty track, for a fraction of a second | to read the waveform off the finished render — there is no way to read peaks from a file that is not in the project; it is removed again in the same undo step |
 
 Syncing markers, reading the waveform and

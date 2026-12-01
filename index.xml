@@ -24,7 +24,8 @@ Reaper integration for CuePort. The comments on a production, the artist's and t
 - A/B compare against the uploaded version, routed past the master so the finished bounce stays uncolored\par
 - Render straight from Reaper and send it back as a new version in one press, without the browser\par
 - Album sessions: one project for a whole album or EP, one region per song, rendered and sent in one go\par
-- Mixes such as an Extended Mix or Radio Edit as tracks of their own; any region of the project can go up as a version of a track or as a new mix\par
+- Mixes such as an Extended Mix or Radio Edit as tracks of their own; any region of the project can go up as a version of a track or as a new mix, with one note and one mail for the whole run\par
+- The render that stays beside your project is named after the song, the mix, the track and the version\par
 - The render settings are borrowed for the one pass and put back byte for byte afterwards\par
 - The finished render is shown to you first, with its length, its waveform and anything that looks off\par
 - Light and dark like the studio portal, or following Reaper's theme, in the portal's nine brand colors\par
@@ -55,11 +56,16 @@ MIT licensed. The full text, the third-party notices and a list of everything th
 }</description>
         <link rel="website">https://cueport.app</link>
       </metadata>
-      <version name="1.41.0" author="CuePort" time="2026-11-30T21:33:59Z">
+      <version name="1.42.0" author="CuePort" time="2026-12-01T00:00:00Z">
         <changelog><![CDATA[
-CuePort Sync 1.41.0
+CuePort Sync 1.42.0
 
 Only one version is listed here, and it is the one that is really on the server. Older builds are not kept, so listing them would offer downloads that cannot be delivered.
+
+NEW IN 1.42.0
+
+- Render regions: with Tell the artist on, you can add one note for all of them before rendering, and the artist and the labels get one mail for the whole run instead of one per version. Cancelling the run sends no mail; the versions already up stay.
+- The render that stays beside your .rpp is now named after the song, the mix, the track and the version, like the download in CuePort (for example "Song (Extended) - Mixmaster_V1.flac"), instead of cueport_render_ and a long id. Each upload keeps its own file; nothing is overwritten. A file you picked yourself keeps its name.
 
 NEW IN 1.41.0
 

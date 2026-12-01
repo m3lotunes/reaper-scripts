@@ -1,5 +1,5 @@
 -- @description CuePort Sync
--- @version 1.41.0
+-- @version 1.42.0
 -- @author CuePort
 -- @website https://cueport.app
 -- @about
@@ -88,7 +88,7 @@
 
 local K = {}
 
-K.VERSION            = '1.41.0'
+K.VERSION            = '1.42.0'
 -- CuePort's own API address. Until v1.38 the script talked to the older
 -- workers.dev address of the same service; that one stays up for copies of the
 -- script that have not updated yet, so nobody is cut off by this change.
@@ -3961,9 +3961,11 @@ function Up.complete(uploadId, fields)
   payload.notify   = fields.notify
   -- The note for this version (UI.notizDialog); never on an album upload,
   -- that one note goes to render-fertig once.
-  if fields.notiz and not fields.albumRenderId then payload.notiz = fields.notiz end
+  -- The same for a run of regions with a render id (UI.mixRenderBegin): one note, one mail, at the end.
+  if fields.notiz and not fields.albumRenderId and not fields.mixRenderId then payload.notiz = fields.notiz end
   payload.daw_start = fields.dawStart
   payload.album_render_id = fields.albumRenderId
+  payload.mix_render_id = fields.mixRenderId
   local status, body, err = httpRequest('POST', Up.base() .. '/reaper/upload/complete',
     (function() local h = authHeaders(); h['Content-Type'] = 'application/json'; return h end)(),
     json.encode(payload), { maxTime = 120 })
@@ -3984,6 +3986,47 @@ end
 -- The name the artist sees in CuePort. Not the name on disk: that one is
 -- technical and unique on purpose, this one is read by a person and is also
 -- what a download is called.
+-- The bounce that stays beside the .rpp, named like the download in the portals
+-- (wish of the founder, 2026-12-01): "Title (Mix name) - Mixmaster_V1.flac"
+-- instead of cueport_render_<production id>. Only a render of ours (our prefix);
+-- a file he picked from his disk keeps its name. Renamed after the upload, so
+-- the render that went up is the file he finds. The mix name and the track come
+-- from a hook UI sets further down (Up.keptParts); without it, nothing happens.
+K.FILE_TRACK = { arrangement = 'Arrangement', instrumental = 'Instrumental', mix = 'Mix',
+                 master = 'Master', mixmaster = 'Mixmaster' }
+function Up.fileSafe(sx)
+  return (tostring(sx or ''):gsub('[\1-\31\127/\\:%*%?"<>|]', ' '):gsub('%s+', ' ')
+    :gsub('^%s+', ''):gsub('%s+$', ''))
+end
+function Up.keptName(title, mixName, trackKey, versionNumber, ext)
+  local base = Up.fileSafe(title)
+  if base == '' then base = 'CuePort' end
+  local mix = Up.fileSafe(mixName)
+  local track = Up.fileSafe(K.FILE_TRACK[trackKey or ''] or trackKey or '')
+  local head = mix ~= '' and (base .. ' (' .. mix .. ')') or base
+  return ('%s - %s_V%d.%s'):format(head, track ~= '' and track or 'Version', tonumber(versionNumber) or 1,
+                                   (ext and ext ~= '') and ext or 'flac')
+end
+function Up.renameKept(u)
+  if not u or not u.path or not u.version or not Up.keptParts then return nil end
+  if baseNameOf(u.path):sub(1, #K.RND_PREFIX) ~= K.RND_PREFIX then return nil end
+  local v = u.version
+  local ok, title, mixName, trackKey = pcall(Up.keptParts, u.productionId, v.track_type or u.trackType)
+  if not ok then return nil end
+  local name = Up.keptName(title or u.title, mixName, trackKey, v.version_number, u.ext)
+  local dir = dirNameOf(u.path)
+  local dest = (dir ~= '' and (dir .. pathSep()) or '') .. name
+  -- Never over another file: "... (2).flac" and so on.
+  local n = 1
+  while fileSize(dest) and n < 100 do
+    n = n + 1
+    dest = (dir ~= '' and (dir .. pathSep()) or '') .. name:gsub('(%.[%w]+)$', ' (' .. n .. ')%1')
+  end
+  if fileSize(dest) or not os.rename(u.path, dest) then return nil end
+  u.renderPath, u.path = u.path, dest
+  return dest
+end
+
 function Up.displayName(title, trackType, versionNumber, ext)
   -- The track's own name once UI has set the hook (it lives further down);
   -- the two old names otherwise.
@@ -4028,6 +4071,8 @@ function Up.begin(job)
     keepRender = job.keepRender, dawStart = job.dawStart,
     -- Set by an album render: no single mail for this upload, one for the album.
     albumRenderId = job.albumRenderId,
+    -- Set by a run of regions of one song (worker feature `mix_render`): one mail at the end.
+    mixRenderId = job.mixRenderId,
   }
   return state.upload
 end
@@ -4181,6 +4226,7 @@ function Up.step()
       notiz = u.notiz,
       dawStart = u.dawStart,
       albumRenderId = u.albumRenderId,
+      mixRenderId = u.mixRenderId,
     })
     if not res then
       if Up.netHold(u, 'Finishing the upload', false) then return end
@@ -4192,7 +4238,8 @@ function Up.step()
     u.phase    = 'done'
     -- The bounce is his, not ours: it sits in his project folder and the A/B
     -- cleanup does not touch our prefix. Only remove it if he said to.
-    if u.keepRender == false then deleteFile(u.path) end
+    if u.keepRender == false then deleteFile(u.path)
+    else Up.renameKept(u) end
     return
   end
 end
@@ -8538,9 +8585,9 @@ function UI.about()
               'which song, in the project\'s extension data, plus every song\'s ' ..
               'comment markers on the ruler. While an album render runs, your time ' ..
               'selection is set to each region in turn and put back afterwards.')
-    UI.bullet('One audio file named "' .. K.RND_PREFIX .. '..." beside your .rpp, ' ..
-              'for each render sent to CuePort. It stays unless you say otherwise; ' ..
-              'the A/B cleanup does not touch it.')
+    UI.bullet('One audio file beside your .rpp for each render sent to CuePort, named ' ..
+              'after the song, the mix, the track and the version (like "Song (Extended) - ' ..
+              'Mixmaster_V1.flac"). It stays unless you say otherwise; the A/B cleanup does not touch it.')
     UI.bullet('One empty track, for a fraction of a second, to read the waveform ' ..
               'off the finished render. There is no way to read peaks from a file ' ..
               'that is not in the project. It is removed again in the same undo step.')
@@ -9455,6 +9502,34 @@ function UI.hauptmixName(p, tt)
 end
 
 Up.kindLabel = function(tt) return UI.versionTypeLabel(tt) end
+
+-- For Up.renameKept: the song's title, its mix name and the track in file form,
+-- the rule of the worker's download name. A further mix carries its own name and
+-- the handed-over track; the handed-over track of the first mix carries that mix's
+-- name ("Original Mix" while the song has further mixes and none is set); every
+-- other track (instrumental ...) only the title.
+Up.keptParts = function(pid, tt)
+  local p = state.boundProduction
+  if not (p and p.id == pid) then
+    p = nil
+    for _, x in ipairs(state.productions or {}) do if x.id == pid then p = x; break end end
+  end
+  if not p then return nil, nil, tt end
+  local liefer = UI.lieferType(p)
+  tt = tostring(tt or '')
+  local mixId = tt:match('^mix:(.+)$')
+  if mixId then
+    for _, m in ipairs(UI.mixe(p)) do
+      if m.id == mixId then return p.title, m.name, liefer end
+    end
+    return p.title, nil, liefer
+  end
+  if tt == liefer and #UI.mixe(p) > 0 then
+    local hm = (type(p.hauptmix_name) == 'string' and p.hauptmix_name ~= '') and p.hauptmix_name or 'Original Mix'
+    return p.title, hm, tt
+  end
+  return p.title, nil, tt
+end
 
 function UI.versionLabel(v, long)
   if not v then return 'Version' end
@@ -10699,9 +10774,11 @@ function UI.notizDialog()
     local album = d.kind == 'album'
     ImGui.PushFont(ctx, FONT_BOLD, K.FONT_SIZE)
     local ep = album and (Alb.album() or {}).art == 'ep'
-    ImGui.Text(ctx, ep and 'Note for this EP (optional)' or album and 'Note for this album (optional)' or 'Note for this version (optional)')
+    local regions = d.kind == 'regions'
+    ImGui.Text(ctx, ep and 'Note for this EP (optional)' or album and 'Note for this album (optional)'
+               or regions and 'Note for these versions (optional)' or 'Note for this version (optional)')
     ImGui.PopFont(ctx)
-    UI.textDim(album and 'It stands at the top of the one mail to the artist and the labels, and next to each version in CuePort.'
+    UI.textDim((album or regions) and 'It stands at the top of the one mail to the artist and the labels, and next to each version in CuePort.'
                      or 'It stands in the mail to the artist and the labels, and next to the version in CuePort.')
     ImGui.Dummy(ctx, 0, 4)
     if d.focus and ImGui.SetKeyboardFocusHere then ImGui.SetKeyboardFocusHere(ctx); d.focus = false end
@@ -11377,6 +11454,12 @@ function UI.upload()
   -- would re-stamp: leave a finished upload standing, render again, and the NEW
   -- file would be marked as sent without ever having gone anywhere.
   if up and up.phase == 'done' and u.file and u.sentFor ~= up then
+    -- Renamed after the upload (Up.renameKept): the page follows the file.
+    if up.renderPath and u.file == up.renderPath then
+      u.file = up.path
+      if u.fileInfo then u.fileInfo.path, u.fileInfo.name = up.path, baseNameOf(up.path) end
+      if u.dawStartFor == up.renderPath then u.dawStartFor = up.path end
+    end
     u.sentFor = up
     u.sentFile = u.file
     u.sentNotified = up.notified and true or false
@@ -11918,11 +12001,20 @@ function UI.mixJobLine()
   elseif job.phase == 'upload' and it then
     return ('Region %d of %d: %s -- %s'):format(job.i, #job.list, it.title, Up.progressLine() or '')
   elseif job.phase == 'finish' then
+    if job.renderId and job.notify and #job.done > 0 and not job.cancelled then
+      return 'Telling the artist and the labels...'
+    end
     return 'Finishing...'
   elseif job.phase == 'stopped' then
     return 'Stopped: ' .. tostring(job.error)
   elseif job.phase == 'done' then
-    return ('%d of %d regions uploaded%s.'):format(#job.done, #job.list, job.cancelled and ' (cancelled)' or '')
+    local s = ('%d of %d regions uploaded%s'):format(#job.done, #job.list, job.cancelled and ' (cancelled)' or '')
+    if job.cancelled and job.renderId and job.notify and #job.done > 0 then
+      return s .. '. No mail was sent; the versions that went up stay.'
+    end
+    if job.mailSent then return s .. '. One mail went to the artist and the labels with access.' end
+    if job.mailError then return s .. '. The mail could not be sent: ' .. tostring(job.mailError) end
+    return s .. '.'
   end
   return nil
 end
@@ -11942,7 +12034,7 @@ function UI.mixCreate(p, name)
 end
 
 -- The press: new mixes first (a failure stops before anything is rendered), then the loop.
-function UI.mixRenderBegin(rows, notify)
+function UI.mixRenderBegin(rows, notify, notiz)
   local p = state.boundProduction
   if not p or not rows or UI.mixBusy() or Up.busy() then return nil end
   if #UI.rgnProblems(p, rows) > 0 then return nil end
@@ -11969,9 +12061,31 @@ function UI.mixRenderBegin(rows, notify)
     pcall(loadProductions, true)
   end
   if #list == 0 then return nil end
+  -- One mail for the whole run (wish of the founder, 2026-12-01): with the worker's `mix_render` every upload
+  -- carries this id, sends no mail of its own, and POST /reaper/mix/render-fertig sends one at the end with the
+  -- one note. An older worker: a mail per upload as before, the note on each.
+  local sammel = state.apiFeatures and state.apiFeatures['mix_render'] and true or false
   state.mixJob = { mixe = true, list = list, i = 1, phase = 'render', notify = notify and true or false,
-                   done = {}, skipped = {} }
+                   done = {}, skipped = {}, pid = p.id,
+                   renderId = sammel and Alb.uuid() or nil,
+                   notiz = notify and notiz or nil }
   return state.mixJob
+end
+
+-- Once, however the run ends: the one mail for the regions that went up (POST /reaper/mix/render-fertig).
+-- Not after a cancel, like the album: then no mail at all, the versions stay.
+function UI.mixRenderFinish(job)
+  if job.renderId and not job.finishSent then
+    job.finishSent = true
+    if job.notify and #job.done > 0 and not job.cancelled then
+      local res, err = Alb.post((Up.base()), '/reaper/mix/render-fertig',
+                                { production_id = job.pid, render_id = job.renderId, notiz = job.notiz })
+      job.mailSent = res and true or false
+      job.mailError = (not res) and err or nil
+    end
+  end
+  job.phase = 'done'
+  state.syncRequested = true
 end
 
 function UI.mixCancel()
@@ -12067,7 +12181,14 @@ function UI.mixRegionsCard()
       local btns = {}
       if n > 0 and #problems == 0 then
         btns[#btns+1] = { label = ('Render & upload %d region%s##mixgo'):format(n, n == 1 and '' or 's'), w = 240,
-                          primary = true, fn = function() UI.mixRenderBegin(rows, u.notify) end }
+                          primary = true, fn = function()
+                            -- The same note window as a single render (kind 'regions': one note for all of them).
+                            if u.notify and UI.notizMoeglich() then
+                              UI.notizFragen('regions', function(nz) UI.mixRenderBegin(rows, u.notify, nz) end, 'Render & upload')
+                            else
+                              UI.mixRenderBegin(rows, u.notify)
+                            end
+                          end }
       end
       if n == 0 then
         btns[#btns+1] = { label = 'Hide##rgnclose', w = 90, quiet = true, fn = function() state.rgnOpen = false end }
@@ -13548,7 +13669,11 @@ function Alb.renderStep(job0)
     Up.begin({ path = info.path, productionId = it.pid, trackType = it.trackType,
                title = it.fileTitle or it.title, notify = job.notify, keepRender = true,
                duration = info.length, waveform = (okP and type(pk) == 'table') and pk or nil,
-               dawStart = it.start, albumRenderId = job.renderId })
+               dawStart = it.start,
+               albumRenderId = (not job.mixe) and job.renderId or nil,
+               mixRenderId = job.mixe and job.renderId or nil,
+               -- An older worker (no render id): the note goes with each upload, as with a single render.
+               notiz = (job.mixe and not job.renderId) and job.notiz or nil })
     job.phase = 'upload'
   elseif job.phase == 'upload' then
     local u, it = state.upload, job.list[job.i]
@@ -13567,7 +13692,7 @@ function Alb.renderStep(job0)
     if not job.finishShown then job.finishShown = true; return end
     -- The mixes of one song (UI.mixRenderBegin): no album, no mail of its own (each upload tells the
     -- artist like a single upload does); the next sync brings the new versions.
-    if job.mixe then job.phase = 'done'; state.syncRequested = true; return end
+    if job.mixe then UI.mixRenderFinish(job); return end
     Alb.renderFinish(job)
   end
 end
