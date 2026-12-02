@@ -1,5 +1,5 @@
 -- @description CuePort Sync
--- @version 1.42.0
+-- @version 1.43.0
 -- @author CuePort
 -- @website https://cueport.app
 -- @about
@@ -88,7 +88,7 @@
 
 local K = {}
 
-K.VERSION            = '1.42.0'
+K.VERSION            = '1.43.0'
 -- CuePort's own API address. Until v1.38 the script talked to the older
 -- workers.dev address of the same service; that one stays up for copies of the
 -- script that have not updated yet, so nobody is cut off by this change.
@@ -11987,6 +11987,65 @@ function UI.rgnCount(rows)
   return n
 end
 
+-- The first mix is still empty (no version on the handed-over track) and the run would leave it so: no region goes
+-- there, and at least one region would become a new mix. Then the card asks which region is the first mix (wish of
+-- the founder, 2026-12-02): otherwise "Original Mix" stays empty next to "Extended" and "Radio Edit", and it cannot be
+-- deleted in the studio, because it is the run's handed-over track. The answer is kept like the choices: '_first' in
+-- the project's map is the region's key, or 'none' for "keep a new mix for each region".
+function UI.rgnFirstEmpty(p)
+  local liefer = UI.lieferType(p)
+  for _, e in ipairs(type(p.track_types) == 'table' and p.track_types or {}) do
+    if e.type == liefer then return false end
+  end
+  return true
+end
+
+function UI.rgnFirstAsk(p, rows)
+  if not p or not rows or not UI.rgnFirstEmpty(p) then return nil end
+  if UI.rgnLoad(p)._first == 'none' then return nil end
+  local liefer, news = UI.lieferType(p), {}
+  for _, row in ipairs(rows) do
+    if row.choice == liefer then return nil end
+    if row.choice == 'new' then news[#news+1] = row end
+  end
+  return #news > 0 and news or nil
+end
+
+-- The region set as the first mix by that question (its row, when it still goes to the handed-over track).
+function UI.rgnFirstRow(p, rows)
+  local first = UI.rgnLoad(p)._first
+  if type(first) ~= 'string' or first == 'none' then return nil end
+  local liefer = UI.lieferType(p)
+  for _, row in ipairs(rows or {}) do
+    if row.key == first and row.choice == liefer then return row end
+  end
+  return nil
+end
+
+function UI.rgnFirstQuestion(p, news, busy)
+  ImGui.Dummy(ctx, 0, 2)
+  ImGui.PushStyleColor(ctx, ImGui.Col_Text(), CP_COLORS.warn)
+  local haupt = (type(p.hauptmix_name) == 'string' and p.hauptmix_name ~= '') and p.hauptmix_name or 'Original Mix'
+  ImGui.TextWrapped(ctx, ('The first mix ("%s") has no version yet. Which region should be the first mix?'):format(haupt))
+  ImGui.PopStyleColor(ctx)
+  local avail = ImGui.GetContentRegionAvail(ctx) or 0
+  ImGui.SetNextItemWidth(ctx, math.max(120, math.min(260, avail)))
+  if busy then ImGui.BeginDisabled(ctx) end
+  if ImGui.BeginCombo(ctx, '##rgnfirst', 'Choose...') then
+    for _, row in ipairs(news) do
+      if ImGui.Selectable(ctx, ('"%s" becomes the first mix##f_%s'):format(row.name, row.key), false) then
+        UI.rgnSet(p, row.key, UI.lieferType(p))
+        UI.rgnSet(p, '_first', row.key)
+      end
+    end
+    if ImGui.Selectable(ctx, 'Keep a new mix for each region##fnone', false) then UI.rgnSet(p, '_first', 'none') end
+    ImGui.EndCombo(ctx)
+  end
+  if busy then ImGui.EndDisabled(ctx) end
+  UI.textDim('The region goes to the first mix and gives it its name. The others become new mixes as set above.')
+  ImGui.Dummy(ctx, 0, 4)
+end
+
 function UI.mixBusy()
   local job = state.mixJob
   return job ~= nil and (job.phase == 'render' or job.phase == 'upload' or job.phase == 'finish')
@@ -12038,6 +12097,19 @@ function UI.mixRenderBegin(rows, notify, notiz)
   local p = state.boundProduction
   if not p or not rows or UI.mixBusy() or Up.busy() then return nil end
   if #UI.rgnProblems(p, rows) > 0 then return nil end
+  -- A region chosen as the first mix gives it its name (POST /reaper/hauptmix), before anything is created or
+  -- rendered: a refusal (a further mix has that name) stops here. An older worker: the region still goes to the
+  -- handed-over track, the first mix keeps its name.
+  local firstRow = UI.rgnFirstRow(p, rows)
+  if firstRow and firstRow.name ~= '' and state.apiFeatures and state.apiFeatures.hauptmix
+     and firstRow.name ~= p.hauptmix_name then
+    local res, err = Alb.post((Up.base()), '/reaper/hauptmix', { production_id = p.id, name = firstRow.name })
+    if not res or res.ok == false then
+      UI.setStatus(('Could not name the first mix "%s": %s'):format(firstRow.name, tostring(err or (res and res.error))), true)
+      return nil
+    end
+    p.hauptmix_name = res.hauptmix_name or firstRow.name
+  end
   local list, made = {}, false
   for _, row in ipairs(rows) do
     if row.choice ~= 'skip' then
@@ -12118,6 +12190,7 @@ function UI.rgnRow(p, row, targets, canNew, busy)
   ImGui.SetNextItemWidth(ctx, math.min(comboW, avail))
   local preview = 'Do not render'
   if row.choice == 'new' then preview = 'New mix "' .. row.name .. '"'
+  elseif row.choice == UI.lieferType(p) and UI.rgnLoad(p)._first == row.key then preview = 'First mix "' .. row.name .. '"'
   elseif row.choice ~= 'skip' then preview = UI.versionTypeLabel(row.choice, p) end
   if busy then ImGui.BeginDisabled(ctx) end
   if ImGui.BeginCombo(ctx, '##rgnpick', preview) then
@@ -12161,6 +12234,8 @@ function UI.mixRegionsCard()
       local targets = UI.rgnTargets(p)
       local canNew = state.apiFeatures and state.apiFeatures.mixe
       for _, row in ipairs(rows) do UI.rgnRow(p, row, targets, canNew, running) end
+      local news = UI.rgnFirstAsk(p, rows)
+      if news then UI.rgnFirstQuestion(p, news, running) end
       problems = UI.rgnProblems(p, rows)
       if #problems > 0 then
         ImGui.PushStyleColor(ctx, ImGui.Col_Text(), CP_COLORS.danger)

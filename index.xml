@@ -56,11 +56,15 @@ MIT licensed. The full text, the third-party notices and a list of everything th
 }</description>
         <link rel="website">https://cueport.app</link>
       </metadata>
-      <version name="1.42.0" author="CuePort" time="2026-12-01T21:48:42Z">
+      <version name="1.43.0" author="CuePort" time="2026-12-01T21:48:42Z">
         <changelog><![CDATA[
-CuePort Sync 1.42.0
+CuePort Sync 1.43.0
 
 Only one version is listed here, and it is the one that is really on the server. Older builds are not kept, so listing them would offer downloads that cannot be delivered.
+
+NEW IN 1.43.0
+
+- Render regions: when the main mix of the song has no version yet and the run would create new mixes, the card asks which region is the first mix. That region goes into the main mix and its name becomes the name of the first mix, so the song no longer keeps an empty Original Mix next to the new ones. Choose "Keep a new mix for each region" to leave the main mix empty. The answer is kept in the project.
 
 NEW IN 1.42.0
 

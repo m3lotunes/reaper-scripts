@@ -423,7 +423,11 @@ it twice to remove.
   renaming or moving it does not lose it. One press renders the chosen regions
   one after the other, each like a time selection over its bounds, creates the
   new mixes first and uploads each region as a new version of its track. Two
-  regions cannot go to the same track. With **Tell the artist** on, you can add
+  regions cannot go to the same track. When the first mix has no version yet and
+  every chosen region would become a new mix, the card asks which region should
+  be the first mix: that region goes to the handed-over track and gives the
+  first mix its name, so "Original Mix" does not stay behind empty. With
+  **Tell the artist** on, you can add
   one note for all of them first, and the artist and the labels get one mail
   for the whole run instead of one per version.
 
@@ -716,7 +720,7 @@ lua5.4 test/test-probe-trackmanager.lua # 51 assertions: the track-manager probe
 lua5.4 test/test-url-safety.lua         # 52 assertions: what reaches the shell, and where the temporary files live
 lua5.4 test/test-windows-curl.lua       # 14 assertions: real curl, a real config file (runs on POSIX too)
 lua5.4 test/test-pairing-claim.lua      # 13 assertions: code pairing — the claim call, token stored, screen, error path
-lua5.4 test/test-album-session.lua      # 253 assertions: the album session -- regions to songs, ruler lanes, markers of every song, the render loop, comments that come by themselves
+lua5.4 test/test-album-session.lua      # 267 assertions: the album session -- regions to songs, ruler lanes, markers of every song, the render loop, comments that come by themselves
 ```
 
 `test-url-safety.lua` covers the seam where this script talks to the operating
