@@ -31,6 +31,13 @@ it twice to remove.
   recessed well the comment column uses, sized to the room the window has
   rather than to a fixed box. The disclosure arrows beside each artist are drawn, not
   typed: an arrow glyph lands in whatever font the platform picks for it.
+- **Start a new production from Reaper** — "+ New production" under the
+  search in the picker opens a short form: artist, title, type (Single, EP,
+  Album), the album or EP the song joins (it goes to the end of the track list),
+  the studio's template, and featured artists. Only artists the studio already
+  has; a new artist is still added in CuePort. The plan's limits apply as in
+  the browser, and a refusal is said in words on the form. The new production
+  opens right away. Shown only when the server offers it.
 - **Send a render straight to CuePort** — a button in the production view opens
   a page with the two things you actually choose (bounds, and whether the source
   is the master mix, the selected tracks through it, or stems), and one button
@@ -410,7 +417,9 @@ it twice to remove.
 
 - **Mixes** (needs a CuePort that knows mixes) -- a song can have further mixes
   (Extended Mix, Radio Edit ...). Each one stands as a track of its own right
-  behind the handed-over track: in the player's track switch, with its own
+  behind the handed-over track and carries that track's name in front, like in
+  CuePort ("Master · Extended"; the handed-over track itself "Master · Original
+  Mix", or "Master · (empty)" while it has no version): in the player's track switch, with its own
   versions and comments, and on the upload page, where you pick it like any
   track. In an album session, a song whose album holds another of its mixes
   renders into that mix when you render the handed-over track. **Render
@@ -424,9 +433,10 @@ it twice to remove.
   one after the other, each like a time selection over its bounds, creates the
   new mixes first and uploads each region as a new version of its track. Two
   regions cannot go to the same track. When the first mix has no version yet and
-  every chosen region would become a new mix, the card asks which region should
-  be the first mix: that region goes to the handed-over track and gives the
-  first mix its name, so "Original Mix" does not stay behind empty. With
+  no region goes there, the first region set as a new mix (in time order) fills
+  that empty place instead: it goes to the handed-over track and gives the
+  first mix its name, so the song never shows an empty first mix next to the
+  new ones. The card says which region that is; no question to answer. With
   **Tell the artist** on, you can add
   one note for all of them first, and the artist and the labels get one mail
   for the whole run instead of one per version.
@@ -709,8 +719,8 @@ luacheck "CuePort Sync/cueport_sync.lua"   # 0 warnings is the baseline
 lua5.4 test/test-ab-lifecycle.lua       # 375 assertions on the A/B, version, comment, marker, artwork and logout lifecycles
 lua5.4 test/test-visibility.lua         # 25 assertions: never running-but-unreachable, the startup switch, the window after a restart
 lua5.4 test/test-docking.lua            # 48 assertions: dock state, the control, window sizing, no title bar
-lua5.4 test/test-ui-balance.lua         # 7866 assertions: every screen leaves ImGui's stacks clean
-lua5.4 test/test-narrow.lua             # 83 assertions: nothing is wider than the window
+lua5.4 test/test-ui-balance.lua         # 7903 assertions: every screen leaves ImGui's stacks clean
+lua5.4 test/test-narrow.lua             # 87 assertions: nothing is wider than the window
 lua5.4 test/test-update.lua             # 119 assertions: version compare, the three pre-replace checks, both install routes, restart
 lua5.4 test/test-render.lua             # 315 assertions: the render pass, the settings borrowed and put back, the upload page, render & upload in one press, a dropped connection
 lua5.4 test/test-render-probe.lua       # 39 assertions: the render probe reads without changing anything
@@ -720,7 +730,7 @@ lua5.4 test/test-probe-trackmanager.lua # 51 assertions: the track-manager probe
 lua5.4 test/test-url-safety.lua         # 52 assertions: what reaches the shell, and where the temporary files live
 lua5.4 test/test-windows-curl.lua       # 14 assertions: real curl, a real config file (runs on POSIX too)
 lua5.4 test/test-pairing-claim.lua      # 13 assertions: code pairing — the claim call, token stored, screen, error path
-lua5.4 test/test-album-session.lua      # 267 assertions: the album session -- regions to songs, ruler lanes, markers of every song, the render loop, comments that come by themselves
+lua5.4 test/test-album-session.lua      # 316 assertions: the album session -- regions to songs, ruler lanes, markers of every song, the render loop, comments that come by themselves, a new production from the script
 ```
 
 `test-url-safety.lua` covers the seam where this script talks to the operating

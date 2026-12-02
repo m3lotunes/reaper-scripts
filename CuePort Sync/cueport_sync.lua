@@ -1,5 +1,5 @@
 -- @description CuePort Sync
--- @version 1.43.0
+-- @version 1.45.0
 -- @author CuePort
 -- @website https://cueport.app
 -- @about
@@ -88,7 +88,7 @@
 
 local K = {}
 
-K.VERSION            = '1.43.0'
+K.VERSION            = '1.45.0'
 -- CuePort's own API address. Until v1.38 the script talked to the older
 -- workers.dev address of the same service; that one stays up for copies of the
 -- script that have not updated yet, so nobody is cut off by this change.
@@ -1045,6 +1045,9 @@ local function apiProductions()
   -- Albums and EPs, from a worker that says it has them. Kept beside the list,
   -- whose songs they point at by id.
   state.alben = (state.apiFeatures['alben'] and type(resp.alben) == 'table') and resp.alben or nil
+  -- What the "New production" page offers: the studio's artists and, with the configurator, its templates.
+  -- Only from a worker that says it can create productions (`anlegen`).
+  state.anlegen = (state.apiFeatures['anlegen'] and type(resp.anlegen) == 'table') and resp.anlegen or nil
   -- The studio's name comes back with every sync now, not only with the
   -- pairing. Devices paired before the header showed it have nothing stored,
   -- and a studio that renames itself would otherwise keep the old name for
@@ -8616,6 +8619,9 @@ function UI.about()
     UI.bullet('Deleting: the id of the reply you asked twice to remove. Only ' ..
               'replies -- the comment a thread starts with cannot be removed ' ..
               'from here. These two are the only things the script sends.')
+    UI.bullet('New production: the artist, title, type, album, template and ' ..
+              'featured artists you chose on the form -- only when you press ' ..
+              'Create production.')
     UI.bullet('Updates: once a day, 200 bytes are read from this script\'s own ' ..
               'file on GitHub to learn the current version number. No token, no ' ..
               'ids, nothing about you -- GitHub sees a request for a public file. ' ..
@@ -9338,6 +9344,11 @@ function UI.picker()
     if ch then state.filterText = val end
     ImGui.SameLine(ctx, 0, 8)
     if ImGui.Button(ctx, 'Refresh', refresh, K.BTN_H) then loadProductions() end
+    -- A production that does not exist yet (worker feature `anlegen`): its own page, back here on Cancel.
+    if UI.canNewProd() then
+      ImGui.Dummy(ctx, 0, 2)
+      if UI.quietButton('+ New production##npopen', math.min(180, availS)) then UI.newProdOpen() end
+    end
   end
   UI.cardEnd(search)
 
@@ -9472,14 +9483,24 @@ end
 -- mixmaster) and offered no way to any of the others, so checking a note left
 -- on the instrumental meant going to the browser for it.
 function UI.versionTypeLabel(tt, p)
-  -- The first mix's own name (feature `mixe`): once a song has further mixes
-  -- and the studio named its first one ("Original Mix", "Extended" ...), the
-  -- handed-over track is called that everywhere -- the same rule as the studio
-  -- and the players. `p` is the production the label is for, the open one by
+  -- Once a song has further mixes (feature `mixe`), every track of its last
+  -- card carries the card before the mix's name, the same rule as the studio
+  -- and the players: "Mix Master . Original Mix" (or the first mix's own
+  -- name), "Mix Master . Extended", and "Mix Master . (empty)" while the
+  -- handed-over track has no version yet -- the free place the first version
+  -- of a mix fills. `p` is the production the label is for, the open one by
   -- default; `false` asks for the plain track name (the album session, where
   -- one label stands for many songs).
-  local hm = UI.hauptmixName(p == nil and state.boundProduction or p, tt)
-  if hm then return hm end
+  local prod = (p == nil) and state.boundProduction or p
+  if type(prod) == 'table' and tt and #UI.mixe(prod) > 0 then
+    local liefer = UI.lieferType(prod)
+    if liefer and (tostring(tt):match('^mix:') or tt == liefer) then
+      local karte = UI.versionTypeLabel(liefer, false)
+      if tt ~= liefer then return karte .. ' \u{b7} ' .. UI.versionTypeLabel(tt, false) end
+      if UI.lieferLeer(prod) then return karte .. ' \u{b7} (empty)' end
+      return karte .. ' \u{b7} ' .. (UI.hauptmixName(prod, tt) or 'Original Mix')
+    end
+  end
   -- The studio's name for it first: the server knows what a track is called,
   -- and a name made up here would drift from the portals the first time one
   -- is renamed. English, like the rest of the script.
@@ -9489,6 +9510,23 @@ function UI.versionTypeLabel(tt, p)
   if tt == 'instrumental' then return 'Instrumental' end
   if not tt or tt == ''   then return 'Version' end
   return (tostring(tt):gsub('^%l', string.upper))
+end
+
+-- Has the handed-over track of `p` no version yet? Only when the server said so
+-- (`track_types` of /reaper/productions or /reaper/comments); without the list
+-- nothing is claimed.
+function UI.lieferLeer(p)
+  if type(p) ~= 'table' or type(p.track_types) ~= 'table' then return false end
+  local liefer = UI.lieferType(p)
+  -- The open production: the version list it holds is newer than the picker's `track_types` (an upload from here
+  -- folds its version in at once; the list of productions comes again only later).
+  if p == state.boundProduction or (p.id and p.id == state.boundProductionId) then
+    for _, v in ipairs(UI.versionsFor() or {}) do if v.track_type == liefer then return false end end
+  end
+  for _, e in ipairs(p.track_types) do
+    if e.type == liefer and (tonumber(e.count) or 1) > 0 then return false end
+  end
+  return true
 end
 
 -- The name of the first mix for the handed-over track `tt` of `p`, or nil:
@@ -9501,7 +9539,12 @@ function UI.hauptmixName(p, tt)
   return hm
 end
 
-Up.kindLabel = function(tt) return UI.versionTypeLabel(tt) end
+-- The upload's file name keeps the short form of before (1.43): a further mix by its own name, the handed-over
+-- track by the first mix's name once it has one, every other track by its plain name -- the card in front
+-- ("Master . Extended") is for the screen, not for the file the portals show.
+Up.kindLabel = function(tt)
+  return UI.hauptmixName(state.boundProduction, tt) or UI.versionTypeLabel(tt, false)
+end
 
 -- For Up.renameKept: the song's title, its mix name and the track in file form,
 -- the rule of the worker's download name. A further mix carries its own name and
@@ -11264,6 +11307,234 @@ function UI.uploadOpen()
   state.screen = 'upload'
 end
 
+-- ── A new production from the script (worker feature `anlegen`) ────────────
+-- Only with artists the studio already has; any paired device may (as any team member may in the studio).
+-- The form state lives in state.np while the page is open; nothing is sent until "Create".
+
+function UI.canNewProd()
+  local a = state.anlegen
+  return (state.apiFeatures and state.apiFeatures['anlegen'] and type(a) == 'table'
+          and type(a.artists) == 'table' and #a.artists > 0) and true or false
+end
+
+-- The studio's artists, by name.
+function UI.newProdArtists()
+  local out = {}
+  for _, a in ipairs((state.anlegen and state.anlegen.artists) or {}) do
+    if type(a) == 'table' and a.id then out[#out+1] = a end
+  end
+  table.sort(out, function(x, y) return tostring(x.name or ''):lower() < tostring(y.name or ''):lower() end)
+  return out
+end
+
+function UI.newProdArtist(id)
+  for _, a in ipairs(UI.newProdArtists()) do if a.id == id then return a end end
+  return nil
+end
+
+-- The albums (or EPs) of the main artist that a new song can join: only with type EP or Album, only of that kind.
+function UI.newProdAlbums(np)
+  if not np or (np.type ~= 'EP' and np.type ~= 'Album') then return {} end
+  local art = np.type == 'EP' and 'ep' or 'album'
+  local out = {}
+  for _, al in ipairs(state.alben or {}) do
+    if al.artist_id == np.artist and al.art == art then out[#out+1] = al end
+  end
+  return out
+end
+
+function UI.newProdTemplates()
+  return (state.anlegen and type(state.anlegen.vorlagen) == 'table') and state.anlegen.vorlagen or {}
+end
+
+-- The studio's default template (the worker takes it when none is sent), nil when there is none.
+function UI.newProdDefaultTemplate()
+  for _, v in ipairs(UI.newProdTemplates()) do if v.ist_standard then return v.id end end
+  return nil
+end
+
+-- Opened from the picker. The artist is preset: the one whose production is open, else the first by name.
+function UI.newProdOpen(artistId)
+  local list = UI.newProdArtists()
+  if #list == 0 then return end
+  local pick = artistId and UI.newProdArtist(artistId) and artistId or nil
+  if not pick and state.boundProduction then
+    for _, a in ipairs(list) do if a.name == state.boundProduction.artist_name then pick = a.id; break end end
+  end
+  state.np = { artist = pick or list[1].id, title = '', type = 'Single', album = nil, vorlage = nil, feats = {}, err = nil }
+  state.screen = 'newprod'
+end
+
+function UI.newProdLeave()
+  state.np = nil
+  state.screen = 'main'
+end
+
+-- The title as it will be sent: whitespace folded, like the worker does it.
+function UI.newProdTitle(np)
+  return tostring(np and np.title or ''):gsub('%s+', ' '):gsub('^ ', ''):gsub(' $', '')
+end
+
+-- What stands in the way of "Create", in words; nil when nothing does.
+function UI.newProdProblem(np)
+  local t = UI.newProdTitle(np)
+  if t == '' then return 'Enter a title.' end
+  if utf8.len(t) and utf8.len(t) > 200 then return 'The title is too long (200 characters at most).' end
+  if not UI.newProdArtist(np.artist) then return 'Choose an artist.' end
+  return nil
+end
+
+-- The request body. Feat artists only when there are any; the main artist first, then the features by name.
+function UI.newProdBody(np)
+  local b = { artist_id = np.artist, title = UI.newProdTitle(np), type = np.type or 'Single' }
+  if np.vorlage ~= nil then b.vorlage_id = np.vorlage end
+  if np.album then
+    for _, al in ipairs(UI.newProdAlbums(np)) do if al.id == np.album then b.album_id = np.album end end
+  end
+  local feats = {}
+  for _, a in ipairs(UI.newProdArtists()) do
+    if a.id ~= np.artist and np.feats[a.id] then feats[#feats+1] = { artist_id = a.id, rolle = 'feat' } end
+  end
+  if #feats > 0 then
+    b.artists = { { artist_id = np.artist, rolle = 'haupt' } }
+    for _, f in ipairs(feats) do b.artists[#b.artists+1] = f end
+  end
+  return b
+end
+
+-- The worker's refusals, in words the producer can act on.
+function UI.newProdError(status, parsed, err)
+  local code = parsed and (parsed.code or parsed.error) or nil
+  if code == 'plan_limit' then return 'Your plan allows no more productions for this artist. Upgrade the studio in CuePort.' end
+  if code == 'feature_locked' then return 'Your plan does not include this. Upgrade the studio in CuePort.' end
+  if code == 'artists_nur_kuenstler' or code == 'artists_fremd' then return 'One of the artists is not in your studio any more. Refresh and try again.' end
+  if code == 'typ_ungueltig' then return 'Unknown type.' end
+  if code == 'titel_ungueltig' or code == 'pflichtfeld_fehlt' then return 'Enter a title (200 characters at most).' end
+  if code == 'vorlage_nicht_gefunden' then return 'That template is gone. Refresh and try again.' end
+  if status == 403 then return 'This artist is not in your studio any more. Refresh and try again.' end
+  if status == 404 then return 'That album is gone. Refresh and try again.' end
+  if status == 409 then return 'That album is full.' end
+  return 'Could not create the production: ' .. tostring((parsed and parsed.error) or err or ('HTTP ' .. tostring(status)))
+end
+
+-- Sends the form. On success the new production joins the list (and its album), gets bound, and the page closes.
+function UI.newProdSend()
+  local np = state.np
+  if not np or UI.newProdProblem(np) then return end
+  np.err = nil
+  local status, body, err = httpPOST(state.apiUrl .. '/reaper/production', authHeaders(), UI.newProdBody(np))
+  if not status then np.err = UI.newProdError(nil, nil, err); return end
+  if status == 401 then state.errorMsg = 'Token is no longer valid — please reconnect.'; logout(); return end
+  local parsed = json.decode(body or '')
+  if status ~= 200 or not parsed or not parsed.production then np.err = UI.newProdError(status, parsed, err); return end
+  local p = parsed.production
+  state.productions = state.productions or {}
+  table.insert(state.productions, 1, p)
+  if p.album_id then
+    for _, al in ipairs(state.alben or {}) do
+      if al.id == p.album_id then
+        al.songs = al.songs or {}
+        al.songs[#al.songs+1] = { production_id = p.id, position = #al.songs + 1, titel = p.title, titel_voll = p.titel_voll }
+      end
+    end
+  end
+  if state.noteSpurNames then state.noteSpurNames(state.productions) end
+  state.np = nil
+  state.screen = 'main'
+  bindProduction(p, nil)
+  UI.setStatus('Created "' .. tostring(p.title or '') .. '".')
+end
+
+function UI.newProdCombo(id, preview, items, current, set)
+  ImGui.SetNextItemWidth(ctx, math.max(120, math.min(320, ImGui.GetContentRegionAvail(ctx) or 0)))
+  if ImGui.BeginCombo(ctx, id, preview) then
+    for _, it in ipairs(items) do
+      if ImGui.Selectable(ctx, it.label .. '##' .. tostring(it.key), it.key == current) then set(it.key) end
+    end
+    ImGui.EndCombo(ctx)
+  end
+end
+
+function UI.newProd()
+  local np = state.np
+  if not np or not UI.canNewProd() then UI.newProdLeave(); return end
+  UI.section('New production')
+  UI.cardGrid('newprod', nil, function()
+    local artists = UI.newProdArtists()
+    local main = UI.newProdArtist(np.artist)
+    ImGui.Text(ctx, 'Artist')
+    local items = {}
+    for _, a in ipairs(artists) do items[#items+1] = { key = a.id, label = a.name or '-' } end
+    UI.newProdCombo('##npartist', main and main.name or 'Choose an artist', items, np.artist, function(k)
+      np.artist = k; np.feats[k] = nil; np.album = nil
+    end)
+    ImGui.Dummy(ctx, 0, 4)
+    ImGui.Text(ctx, 'Title')
+    ImGui.SetNextItemWidth(ctx, math.max(120, ImGui.GetContentRegionAvail(ctx) or 0))
+    local ch, v = ImGui.InputTextWithHint(ctx, '##nptitle', 'e.g. Face to Face', np.title or '')
+    if ch then np.title = v end
+    ImGui.Dummy(ctx, 0, 4)
+    ImGui.Text(ctx, 'Type')
+    local types = { 'Single', 'EP', 'Album' }
+    local cur = 1
+    for i, t in ipairs(types) do if t == np.type then cur = i end end
+    local hit = UI.segmented('##nptype', types, cur, math.max(UI.segmentedMinW(types), 240))
+    if hit and types[hit] and types[hit] ~= np.type then np.type = types[hit]; np.album = nil end
+    local albs = UI.newProdAlbums(np)
+    if #albs > 0 then
+      ImGui.Dummy(ctx, 0, 4)
+      ImGui.Text(ctx, np.type == 'EP' and 'Part of an EP' or 'Part of an album')
+      local ai, prev = { { key = '', label = np.type == 'EP' and 'No EP' or 'No album' } }, nil
+      for _, al in ipairs(albs) do
+        ai[#ai+1] = { key = al.id, label = al.titel or '-' }
+        if al.id == np.album then prev = al.titel end
+      end
+      UI.newProdCombo('##npalbum', prev or ai[1].label, ai, np.album or '', function(k) np.album = (k ~= '') and k or nil end)
+      if prev then UI.textDim('The song goes to the end of the track list.') end
+    end
+    local tpl = UI.newProdTemplates()
+    if #tpl > 0 then
+      ImGui.Dummy(ctx, 0, 4)
+      ImGui.Text(ctx, 'Template')
+      -- Nothing chosen (nil) sends no template, and the worker takes the studio's default -- or Complete when there is none.
+      -- So the list is Complete plus the templates, and nil shows as whichever of them the worker would take.
+      local tsel = np.vorlage
+      if tsel == nil then tsel = UI.newProdDefaultTemplate() or '' end
+      local ti, prev = { { key = '', label = 'Complete' } }, 'Complete'
+      for _, v2 in ipairs(tpl) do
+        ti[#ti+1] = { key = v2.id, label = (v2.name or '-') .. (v2.ist_standard and ' (default)' or '') }
+        if v2.id == tsel then prev = ti[#ti].label end
+      end
+      UI.newProdCombo('##nptpl', prev, ti, tsel, function(k) np.vorlage = k end)
+    end
+    if #artists > 1 then
+      ImGui.Dummy(ctx, 0, 4)
+      ImGui.Text(ctx, 'Featuring')
+      for _, a in ipairs(artists) do
+        if a.id ~= np.artist then
+          local c, val = ImGui.Checkbox(ctx, (a.name or '-') .. '##npfeat_' .. a.id, np.feats[a.id] and true or false)
+          if c then np.feats[a.id] = val or nil end
+        end
+      end
+      UI.textDim('Only artists of your studio. New artists are added in CuePort.')
+    end
+    ImGui.Dummy(ctx, 0, 6)
+    local problem = UI.newProdProblem(np)
+    if np.err then
+      ImGui.PushStyleColor(ctx, ImGui.Col_Text(), CP_COLORS.danger)
+      ImGui.TextWrapped(ctx, np.err)
+      ImGui.PopStyleColor(ctx)
+    end
+    local btns = { { label = 'Cancel##npcancel', w = 100, quiet = true, fn = UI.newProdLeave } }
+    if not problem then
+      btns[#btns+1] = { label = 'Create production##npgo', w = 170, primary = true, fn = UI.newProdSend }
+    else
+      UI.textDim(problem)
+    end
+    UI.buttonRow(btns)
+  end)
+end
+
 -- Leaving the page. The switch to the new version already happened when the
 -- upload finished (UI.adoptUpload, from the loop); this only navigates. A
 -- second call is a no-op, so leaving the page any other way -- the menu,
@@ -11916,7 +12187,7 @@ function UI.rgnSuggest(p, name)
   for _, m in ipairs(UI.mixe(p)) do if Alb.norm(m.name) == n then return m.track_type end end
   local haupt = (type(p.hauptmix_name) == 'string' and p.hauptmix_name ~= '') and p.hauptmix_name or 'Original Mix'
   if n == Alb.norm(haupt) or n == 'original' or n == 'original mix' then return UI.lieferType(p) end
-  for _, t in ipairs(UI.rgnTargets(p)) do if Alb.norm(t.label) == n then return t.key end end
+  for _, t in ipairs(UI.rgnTargets(p)) do if Alb.norm(UI.versionTypeLabel(t.key, false)) == n then return t.key end end
   return nil
 end
 
@@ -11987,63 +12258,20 @@ function UI.rgnCount(rows)
   return n
 end
 
--- The first mix is still empty (no version on the handed-over track) and the run would leave it so: no region goes
--- there, and at least one region would become a new mix. Then the card asks which region is the first mix (wish of
--- the founder, 2026-12-02): otherwise "Original Mix" stays empty next to "Extended" and "Radio Edit", and it cannot be
--- deleted in the studio, because it is the run's handed-over track. The answer is kept like the choices: '_first' in
--- the project's map is the region's key, or 'none' for "keep a new mix for each region".
+-- The free place (founder's decision, 2026-12-02; replaces the question of 1.43): while the handed-over track has no
+-- version and no region goes there, the first region set as a new mix (in time order) fills it instead -- it goes to
+-- the handed-over track and gives the first mix its name. The others become new mixes. The worker does the same for
+-- a first upload into a mix (its free place), so the song never shows an empty first mix next to filled ones.
 function UI.rgnFirstEmpty(p)
-  local liefer = UI.lieferType(p)
-  for _, e in ipairs(type(p.track_types) == 'table' and p.track_types or {}) do
-    if e.type == liefer then return false end
-  end
-  return true
+  return UI.lieferLeer(p)
 end
 
-function UI.rgnFirstAsk(p, rows)
+function UI.rgnFirstFill(p, rows)
   if not p or not rows or not UI.rgnFirstEmpty(p) then return nil end
-  if UI.rgnLoad(p)._first == 'none' then return nil end
-  local liefer, news = UI.lieferType(p), {}
-  for _, row in ipairs(rows) do
-    if row.choice == liefer then return nil end
-    if row.choice == 'new' then news[#news+1] = row end
-  end
-  return #news > 0 and news or nil
-end
-
--- The region set as the first mix by that question (its row, when it still goes to the handed-over track).
-function UI.rgnFirstRow(p, rows)
-  local first = UI.rgnLoad(p)._first
-  if type(first) ~= 'string' or first == 'none' then return nil end
   local liefer = UI.lieferType(p)
-  for _, row in ipairs(rows or {}) do
-    if row.key == first and row.choice == liefer then return row end
-  end
+  for _, row in ipairs(rows) do if row.choice == liefer then return nil end end
+  for _, row in ipairs(rows) do if row.choice == 'new' then return row end end
   return nil
-end
-
-function UI.rgnFirstQuestion(p, news, busy)
-  ImGui.Dummy(ctx, 0, 2)
-  ImGui.PushStyleColor(ctx, ImGui.Col_Text(), CP_COLORS.warn)
-  local haupt = (type(p.hauptmix_name) == 'string' and p.hauptmix_name ~= '') and p.hauptmix_name or 'Original Mix'
-  ImGui.TextWrapped(ctx, ('The first mix ("%s") has no version yet. Which region should be the first mix?'):format(haupt))
-  ImGui.PopStyleColor(ctx)
-  local avail = ImGui.GetContentRegionAvail(ctx) or 0
-  ImGui.SetNextItemWidth(ctx, math.max(120, math.min(260, avail)))
-  if busy then ImGui.BeginDisabled(ctx) end
-  if ImGui.BeginCombo(ctx, '##rgnfirst', 'Choose...') then
-    for _, row in ipairs(news) do
-      if ImGui.Selectable(ctx, ('"%s" becomes the first mix##f_%s'):format(row.name, row.key), false) then
-        UI.rgnSet(p, row.key, UI.lieferType(p))
-        UI.rgnSet(p, '_first', row.key)
-      end
-    end
-    if ImGui.Selectable(ctx, 'Keep a new mix for each region##fnone', false) then UI.rgnSet(p, '_first', 'none') end
-    ImGui.EndCombo(ctx)
-  end
-  if busy then ImGui.EndDisabled(ctx) end
-  UI.textDim('The region goes to the first mix and gives it its name. The others become new mixes as set above.')
-  ImGui.Dummy(ctx, 0, 4)
 end
 
 function UI.mixBusy()
@@ -12097,10 +12325,10 @@ function UI.mixRenderBegin(rows, notify, notiz)
   local p = state.boundProduction
   if not p or not rows or UI.mixBusy() or Up.busy() then return nil end
   if #UI.rgnProblems(p, rows) > 0 then return nil end
-  -- A region chosen as the first mix gives it its name (POST /reaper/hauptmix), before anything is created or
-  -- rendered: a refusal (a further mix has that name) stops here. An older worker: the region still goes to the
-  -- handed-over track, the first mix keeps its name.
-  local firstRow = UI.rgnFirstRow(p, rows)
+  -- The region that fills the empty first place gives the first mix its name (POST /reaper/hauptmix), before
+  -- anything is created or rendered: a refusal (a further mix has that name) stops here. An older worker: the region
+  -- still goes to the handed-over track, the first mix keeps its name.
+  local firstRow = UI.rgnFirstFill(p, rows)
   if firstRow and firstRow.name ~= '' and state.apiFeatures and state.apiFeatures.hauptmix
      and firstRow.name ~= p.hauptmix_name then
     local res, err = Alb.post((Up.base()), '/reaper/hauptmix', { production_id = p.id, name = firstRow.name })
@@ -12114,7 +12342,8 @@ function UI.mixRenderBegin(rows, notify, notiz)
   for _, row in ipairs(rows) do
     if row.choice ~= 'skip' then
       local tt = row.choice
-      if tt == 'new' then
+      if row == firstRow then tt = UI.lieferType(p)
+      elseif tt == 'new' then
         local t2, err = UI.mixCreate(p, row.name)
         if not t2 then
           UI.setStatus(('Could not create the mix "%s": %s'):format(row.name, tostring(err)), true)
@@ -12189,8 +12418,9 @@ function UI.rgnRow(p, row, targets, canNew, busy)
   if fits then ImGui.SameLine(ctx, x0 + math.max(0, avail - comboW)) end
   ImGui.SetNextItemWidth(ctx, math.min(comboW, avail))
   local preview = 'Do not render'
-  if row.choice == 'new' then preview = 'New mix "' .. row.name .. '"'
-  elseif row.choice == UI.lieferType(p) and UI.rgnLoad(p)._first == row.key then preview = 'First mix "' .. row.name .. '"'
+  -- The region that fills the empty first place says so (it is set as a new mix, but goes to the first mix).
+  if row.fills then preview = 'First mix "' .. row.name .. '"'
+  elseif row.choice == 'new' then preview = 'New mix "' .. row.name .. '"'
   elseif row.choice ~= 'skip' then preview = UI.versionTypeLabel(row.choice, p) end
   if busy then ImGui.BeginDisabled(ctx) end
   if ImGui.BeginCombo(ctx, '##rgnpick', preview) then
@@ -12233,9 +12463,14 @@ function UI.mixRegionsCard()
     if rows then
       local targets = UI.rgnTargets(p)
       local canNew = state.apiFeatures and state.apiFeatures.mixe
-      for _, row in ipairs(rows) do UI.rgnRow(p, row, targets, canNew, running) end
-      local news = UI.rgnFirstAsk(p, rows)
-      if news then UI.rgnFirstQuestion(p, news, running) end
+      local fillRow = UI.rgnFirstFill(p, rows)
+      for _, row in ipairs(rows) do row.fills = (row == fillRow) or nil; UI.rgnRow(p, row, targets, canNew, running) end
+      local fill = UI.rgnFirstFill(p, rows)
+      if fill then
+        UI.textDim(('"%s" fills the empty first place (%s) and gives the first mix its name. The other regions become new mixes.')
+                   :format(fill.name, UI.versionTypeLabel(UI.lieferType(p), false)))
+        ImGui.Dummy(ctx, 0, 2)
+      end
       problems = UI.rgnProblems(p, rows)
       if #problems > 0 then
         ImGui.PushStyleColor(ctx, ImGui.Col_Text(), CP_COLORS.danger)
@@ -14823,6 +15058,7 @@ local function loop()
           elseif state.screen == 'about'    then UI.about()
           elseif state.screen == 'upload'   then UI.upload()
           elseif state.screen == 'album'    then UI.album()
+          elseif state.screen == 'newprod'  then UI.newProd()
           elseif state.screen == 'deps'     then UI.deps()
           elseif state.screen == 'main'     then UI.main()
           end
