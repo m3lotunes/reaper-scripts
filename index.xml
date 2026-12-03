@@ -12,8 +12,8 @@ Reaper integration for CuePort. The comments on a production, the artist's and t
 \par
 \b Features\b0\par
 - Device-code pairing with the CuePort studio portal, no passwords in the script\par
-- Production picker grouped by artist, with cover art and an inline search\par
-- Start a new production from Reaper: artist, title, type, album or EP, template and featured artists of your studio\par
+- Production picker grouped by artist, a remix or feature also under the remixer or featured artist, with an inline search\par
+- Start a new production from Reaper: artist, title, type, album or EP, template, and more artists with their role (Feat, Remix, Edit and more) of your studio\par
 - Waveform of the active version with the comments pinned on it, click or drag to move the DAW cursor\par
 - Comment list beside it or below the production: the whole thread, artist and studio, replies indented\par
 - New comments come in by themselves while the window is open, no click needed\par
@@ -57,11 +57,16 @@ MIT licensed. The full text, the third-party notices and a list of everything th
 }</description>
         <link rel="website">https://cueport.app</link>
       </metadata>
-      <version name="1.45.0" author="CuePort" time="2026-12-02T22:35:41Z">
+      <version name="1.46.0" author="CuePort" time="2026-12-03T00:00:00Z">
         <changelog><![CDATA[
-CuePort Sync 1.45.0
+CuePort Sync 1.46.0
 
 Only one version is listed here, and it is the one that is really on the server. Older builds are not kept, so listing them would offer downloads that cannot be delivered.
+
+NEW IN 1.46.0
+
+- Remixes and features under every artist: a song now also shows up in the production list under the remixer, the featured artist or a second main artist of your studio, there with its full title ("Artist - Song (Remixer Remix)"). Searching for the remixer finds it too. This needs the matching CuePort server update; until then the list stays grouped by the main artist.
+- More artists with their role when you start a new production: "+ Add artist" adds a row with two dropdowns, the role (Feat, Remix, Edit, Cover, Mix, Bootleg, VIP or a second main artist) and the artist, as in CuePort. This replaces the list of feature checkboxes.
 
 NEW IN 1.45.0
 

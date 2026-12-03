@@ -1,5 +1,5 @@
 -- @description CuePort Sync
--- @version 1.45.0
+-- @version 1.46.0
 -- @author CuePort
 -- @website https://cueport.app
 -- @about
@@ -88,7 +88,7 @@
 
 local K = {}
 
-K.VERSION            = '1.45.0'
+K.VERSION            = '1.46.0'
 -- CuePort's own API address. Until v1.38 the script talked to the older
 -- workers.dev address of the same service; that one stays up for copies of the
 -- script that have not updated yet, so nobody is cut off by this change.
@@ -9252,6 +9252,25 @@ function UI.songTitel(p)
   return t
 end
 
+-- The artists a production is listed under in the picker: the main artist
+-- first, then every further artist OF THE STUDIO in `beteiligte` (any role),
+-- each name once. A free name (no artist_id) is not an artist of the studio and
+-- gets no group of its own; it still shows in the title. An older worker sends
+-- no `beteiligte`: then only the main artist, as before.
+function UI.prodGroups(p)
+  local out, seen = {}, {}
+  local function add(n)
+    n = type(n) == 'string' and n or ''
+    if n == '' then return end
+    if not seen[n] then seen[n] = true; out[#out+1] = n end
+  end
+  add(p.artist_name ~= nil and p.artist_name ~= '' and p.artist_name or '\u{2014}')
+  for _, z in ipairs(type(p.beteiligte) == 'table' and p.beteiligte or {}) do
+    if type(z) == 'table' and type(z.artist_id) == 'string' and z.artist_id ~= '' then add(z.name) end
+  end
+  return out
+end
+
 -- One production in the picker: its title, and a featured artist dimmed
 -- after it. Since 2026-11-24 (the founder, after the run in REAPER) nothing
 -- else: no cover tile -- in a list of songs without covers it was a row of
@@ -9261,9 +9280,12 @@ end
 -- versions, otherwise on whatever the server opens by default; the kind is
 -- switched in the player, where the switch already is. `prefix` is the track
 -- number under an album.
-function UI.pickerProdRow(p, prefix)
-  local title = (prefix or '') .. UI.songTitel(p)
-  local feat = (p.feat and p.feat ~= '') and ('feat. ' .. p.feat) or nil
+function UI.pickerProdRow(p, prefix, full)
+  -- `full`: listed under a further artist (remixer, feature ...), so the row
+  -- names the main artist too -- "Ira - Nachtfahrt (DJ Remy Remix)".
+  local whole = full and type(p.titel_voll) == 'string' and p.titel_voll ~= '' and p.titel_voll or nil
+  local title = (prefix or '') .. (whole or UI.songTitel(p))
+  local feat = (not whole and p.feat and p.feat ~= '') and ('feat. ' .. p.feat) or nil
   local px, py = ImGui.GetCursorScreenPos(ctx)
   local availW = ImGui.GetContentRegionAvail(ctx) or 0
   if ImGui.Selectable(ctx, '##cpprod_' .. p.id, false, 0, 0, 0) then
@@ -9382,15 +9404,25 @@ function UI.picker()
   for a in pairs(albByArtist) do
     if not byArtist[a] then byArtist[a] = {}; order[#order+1] = a end
   end
+  -- A production stands under its main artist AND under every further artist
+  -- of the studio taking part in it -- remixer, feature, second main artist
+  -- (`beteiligte`, UI.prodGroups). Reported 2026-12-03: a remixer could not
+  -- find the remix under his own name. Under such a further artist the row
+  -- shows the full title, so it says whose song it is (`foreign`).
+  local foreign = {}
   for _, p in ipairs(state.productions) do
-    if inAlbum[p.id] then goto nextProd end
-    local a = p.artist_name or '—'
-    if not byArtist[a] then
-      byArtist[a] = {}
-      order[#order+1] = a
+    for i, a in ipairs(UI.prodGroups(p)) do
+      -- An album song is listed under its album, which stands under the main
+      -- artist; under anyone else it stands on its own.
+      if i > 1 or not inAlbum[p.id] then
+        if not byArtist[a] then
+          byArtist[a] = {}
+          order[#order+1] = a
+        end
+        table.insert(byArtist[a], p)
+        if i > 1 then foreign[a .. '\0' .. tostring(p.id)] = true end
+      end
     end
-    table.insert(byArtist[a], p)
-    ::nextProd::
   end
   table.sort(order, function(x, y) return x:lower() < y:lower() end)
 
@@ -9401,7 +9433,7 @@ function UI.picker()
   for _, a in ipairs(order) do
     local matched = {}
     for _, p in ipairs(byArtist[a]) do
-      local hay = ((p.title or '') .. ' ' .. a .. ' ' .. (p.feat or '')):lower()
+      local hay = ((p.title or '') .. ' ' .. a .. ' ' .. (p.feat or '') .. ' ' .. (p.titel_voll or '')):lower()
       if filter == '' or hay:find(filter, 1, true) then
         matched[#matched+1] = p
       end
@@ -9463,9 +9495,14 @@ function UI.picker()
             ImGui.Indent(ctx, 14)
             -- The artist's albums and EPs first, then the songs on their own.
             for _, al in ipairs(albByArtist[a] or {}) do UI.pickerAlbumRow(al, filter) end
+            -- Its own id scope per artist: the same production can stand in two
+            -- groups now (main artist and remixer), and two rows with one id are
+            -- one item to ImGui ("conflicting ID" in red as soon as one is hovered).
+            ImGui.PushID(ctx, 'cpgrp_' .. a)
             for _, p in ipairs(matched) do
-              UI.pickerProdRow(p)
+              UI.pickerProdRow(p, nil, foreign[a .. '\0' .. tostring(p.id)])
             end
+            ImGui.PopID(ctx)
             ImGui.Unindent(ctx, 14)
             ImGui.Dummy(ctx, 0, 4)
           end
@@ -11361,7 +11398,7 @@ function UI.newProdOpen(artistId)
   if not pick and state.boundProduction then
     for _, a in ipairs(list) do if a.name == state.boundProduction.artist_name then pick = a.id; break end end
   end
-  state.np = { artist = pick or list[1].id, title = '', type = 'Single', album = nil, vorlage = nil, feats = {}, err = nil }
+  state.np = { artist = pick or list[1].id, title = '', type = 'Single', album = nil, vorlage = nil, extra = {}, err = nil }
   state.screen = 'newprod'
 end
 
@@ -11381,23 +11418,52 @@ function UI.newProdProblem(np)
   if t == '' then return 'Enter a title.' end
   if utf8.len(t) and utf8.len(t) > 200 then return 'The title is too long (200 characters at most).' end
   if not UI.newProdArtist(np.artist) then return 'Choose an artist.' end
+  local seen = { [tostring(np.artist) .. '|haupt'] = true }
+  for _, e in ipairs(np.extra or {}) do
+    if not e.artist or not UI.newProdArtist(e.artist) then return 'Choose an artist for every role, or remove the row.' end
+    -- The main artist as his own feature makes no sense; as his own VIP, edit
+    -- or remix it does ("Kai - Nachtfahrt (Kai VIP)").
+    if e.artist == np.artist and e.rolle == 'feat' then return 'The main artist cannot feature on his own song.' end
+    local k = tostring(e.artist) .. '|' .. tostring(e.rolle)
+    if seen[k] then return 'The same artist is listed twice in the same role.' end
+    seen[k] = true
+  end
   return nil
 end
 
--- The request body. Feat artists only when there are any; the main artist first, then the features by name.
+-- The roles of a further artist, as the portal names them (src/artists/titel.js,
+-- PA_ROLLEN in the worker). 'haupt' here is a second main artist; the first is
+-- always the one chosen above.
+UI.NP_ROLES = {
+  { key = 'feat',    label = 'Feat' },
+  { key = 'remix',   label = 'Remix' },
+  { key = 'edit',    label = 'Edit' },
+  { key = 'cover',   label = 'Cover' },
+  { key = 'mix',     label = 'Mix' },
+  { key = 'bootleg', label = 'Bootleg' },
+  { key = 'vip',     label = 'VIP' },
+  { key = 'haupt',   label = 'Main artist' },
+}
+function UI.newProdRoleLabel(k)
+  for _, ro in ipairs(UI.NP_ROLES) do if ro.key == k then return ro.label end end
+  return tostring(k or '-')
+end
+
+-- The request body. Further artists only when there are any: the main artist
+-- first, then the rows in the order they stand on the page, each with its role.
 function UI.newProdBody(np)
   local b = { artist_id = np.artist, title = UI.newProdTitle(np), type = np.type or 'Single' }
   if np.vorlage ~= nil then b.vorlage_id = np.vorlage end
   if np.album then
     for _, al in ipairs(UI.newProdAlbums(np)) do if al.id == np.album then b.album_id = np.album end end
   end
-  local feats = {}
-  for _, a in ipairs(UI.newProdArtists()) do
-    if a.id ~= np.artist and np.feats[a.id] then feats[#feats+1] = { artist_id = a.id, rolle = 'feat' } end
+  local more = {}
+  for _, e in ipairs(np.extra or {}) do
+    if e.artist and UI.newProdArtist(e.artist) then more[#more+1] = { artist_id = e.artist, rolle = e.rolle or 'feat' } end
   end
-  if #feats > 0 then
+  if #more > 0 then
     b.artists = { { artist_id = np.artist, rolle = 'haupt' } }
-    for _, f in ipairs(feats) do b.artists[#b.artists+1] = f end
+    for _, f in ipairs(more) do b.artists[#b.artists+1] = f end
   end
   return b
 end
@@ -11407,6 +11473,7 @@ function UI.newProdError(status, parsed, err)
   local code = parsed and (parsed.code or parsed.error) or nil
   if code == 'plan_limit' then return 'Your plan allows no more productions for this artist. Upgrade the studio in CuePort.' end
   if code == 'feature_locked' then return 'Your plan does not include this. Upgrade the studio in CuePort.' end
+  if code == 'artists_doppelt' then return 'The same artist is listed twice in the same role.' end
   if code == 'artists_nur_kuenstler' or code == 'artists_fremd' then return 'One of the artists is not in your studio any more. Refresh and try again.' end
   if code == 'typ_ungueltig' then return 'Unknown type.' end
   if code == 'titel_ungueltig' or code == 'pflichtfeld_fehlt' then return 'Enter a title (200 characters at most).' end
@@ -11466,7 +11533,7 @@ function UI.newProd()
     local items = {}
     for _, a in ipairs(artists) do items[#items+1] = { key = a.id, label = a.name or '-' } end
     UI.newProdCombo('##npartist', main and main.name or 'Choose an artist', items, np.artist, function(k)
-      np.artist = k; np.feats[k] = nil; np.album = nil
+      np.artist = k; np.album = nil
     end)
     ImGui.Dummy(ctx, 0, 4)
     ImGui.Text(ctx, 'Title')
@@ -11507,17 +11574,44 @@ function UI.newProd()
       end
       UI.newProdCombo('##nptpl', prev, ti, tsel, function(k) np.vorlage = k end)
     end
-    if #artists > 1 then
-      ImGui.Dummy(ctx, 0, 4)
-      ImGui.Text(ctx, 'Featuring')
-      for _, a in ipairs(artists) do
-        if a.id ~= np.artist then
-          local c, val = ImGui.Checkbox(ctx, (a.name or '-') .. '##npfeat_' .. a.id, np.feats[a.id] and true or false)
-          if c then np.feats[a.id] = val or nil end
+    -- Further artists, like "Artists and roles" in the portal: one row each,
+    -- the role and the artist as dropdowns (wish of the founder, 2026-12-03).
+    ImGui.Dummy(ctx, 0, 4)
+    ImGui.Text(ctx, 'More artists')
+    np.extra = np.extra or {}
+    local drop
+    for i, e in ipairs(np.extra) do
+      ImGui.PushID(ctx, 'npx' .. i)
+      local availR = ImGui.GetContentRegionAvail(ctx) or 0
+      local roleW = math.max(90, math.min(130, availR * 0.3))
+      ImGui.SetNextItemWidth(ctx, roleW)
+      if ImGui.BeginCombo(ctx, '##nprole', UI.newProdRoleLabel(e.rolle)) then
+        for _, ro in ipairs(UI.NP_ROLES) do
+          if ImGui.Selectable(ctx, ro.label .. '##' .. ro.key, ro.key == e.rolle) then e.rolle = ro.key end
         end
+        ImGui.EndCombo(ctx)
       end
-      UI.textDim('Only artists of your studio. New artists are added in CuePort.')
+      ImGui.SameLine(ctx)
+      local who = e.artist and UI.newProdArtist(e.artist)
+      -- As wide as the artist dropdown above at most (320): on a wide window the row would otherwise run to the edge.
+      local artW = math.max(100, math.min(320, availR - roleW - 44))
+      ImGui.SetNextItemWidth(ctx, artW)
+      if ImGui.BeginCombo(ctx, '##npwho', who and (who.name or '-') or 'Choose an artist') then
+        for _, a in ipairs(artists) do
+          if ImGui.Selectable(ctx, (a.name or '-') .. '##' .. tostring(a.id), a.id == e.artist) then e.artist = a.id end
+        end
+        ImGui.EndCombo(ctx)
+      end
+      ImGui.SameLine(ctx)
+      if ImGui.SmallButton(ctx, 'x##npdel') then drop = i end
+      if ImGui.IsItemHovered(ctx) then ImGui.SetTooltip(ctx, 'Remove this artist') end
+      ImGui.PopID(ctx)
     end
+    if drop then table.remove(np.extra, drop) end
+    if #np.extra < 19 then
+      if UI.quietButton('+ Add artist##npadd', 140) then np.extra[#np.extra+1] = { rolle = 'feat', artist = nil } end
+    end
+    UI.textDim('Feat, Remix, Edit and more, as in CuePort. Only artists of your studio; new artists are added in CuePort.')
     ImGui.Dummy(ctx, 0, 6)
     local problem = UI.newProdProblem(np)
     if np.err then

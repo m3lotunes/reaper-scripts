@@ -29,13 +29,17 @@ it twice to remove.
   like the rest: section labels over cards, the search row on one, the
   production you would go back to on another, and the list itself in the same
   recessed well the comment column uses, sized to the room the window has
-  rather than to a fixed box. The disclosure arrows beside each artist are drawn, not
+  rather than to a fixed box. A production stands under its main artist and under
+  every further artist of the studio on it (a remixer, a feature), there with its
+  full title. The disclosure arrows beside each artist are drawn, not
   typed: an arrow glyph lands in whatever font the platform picks for it.
 - **Start a new production from Reaper** — "+ New production" under the
   search in the picker opens a short form: artist, title, type (Single, EP,
   Album), the album or EP the song joins (it goes to the end of the track list),
-  the studio's template, and featured artists. Only artists the studio already
-  has; a new artist is still added in CuePort. The plan's limits apply as in
+  the studio's template, and more artists with their role -- Feat, Remix, Edit,
+  Cover, Mix, Bootleg, VIP or a second main artist, each picked from a dropdown,
+  as in CuePort. Only artists the studio already has; a new artist is still
+  added in CuePort. The plan's limits apply as in
   the browser, and a refusal is said in words on the form. The new production
   opens right away. Shown only when the server offers it.
 - **Send a render straight to CuePort** — a button in the production view opens
@@ -719,7 +723,7 @@ luacheck "CuePort Sync/cueport_sync.lua"   # 0 warnings is the baseline
 lua5.4 test/test-ab-lifecycle.lua       # 375 assertions on the A/B, version, comment, marker, artwork and logout lifecycles
 lua5.4 test/test-visibility.lua         # 25 assertions: never running-but-unreachable, the startup switch, the window after a restart
 lua5.4 test/test-docking.lua            # 48 assertions: dock state, the control, window sizing, no title bar
-lua5.4 test/test-ui-balance.lua         # 7903 assertions: every screen leaves ImGui's stacks clean
+lua5.4 test/test-ui-balance.lua         # 7931 assertions: every screen leaves ImGui's stacks clean
 lua5.4 test/test-narrow.lua             # 87 assertions: nothing is wider than the window
 lua5.4 test/test-update.lua             # 119 assertions: version compare, the three pre-replace checks, both install routes, restart
 lua5.4 test/test-render.lua             # 315 assertions: the render pass, the settings borrowed and put back, the upload page, render & upload in one press, a dropped connection
@@ -730,7 +734,7 @@ lua5.4 test/test-probe-trackmanager.lua # 51 assertions: the track-manager probe
 lua5.4 test/test-url-safety.lua         # 52 assertions: what reaches the shell, and where the temporary files live
 lua5.4 test/test-windows-curl.lua       # 14 assertions: real curl, a real config file (runs on POSIX too)
 lua5.4 test/test-pairing-claim.lua      # 13 assertions: code pairing — the claim call, token stored, screen, error path
-lua5.4 test/test-album-session.lua      # 316 assertions: the album session -- regions to songs, ruler lanes, markers of every song, the render loop, comments that come by themselves, a new production from the script
+lua5.4 test/test-album-session.lua      # 323 assertions: the album session -- regions to songs, ruler lanes, markers of every song, the render loop, comments that come by themselves, a new production from the script
 ```
 
 `test-url-safety.lua` covers the seam where this script talks to the operating
