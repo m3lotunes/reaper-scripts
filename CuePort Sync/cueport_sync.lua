@@ -1,5 +1,5 @@
 -- @description CuePort Sync
--- @version 1.46.0
+-- @version 1.47.0
 -- @author CuePort
 -- @website https://cueport.app
 -- @about
@@ -88,7 +88,7 @@
 
 local K = {}
 
-K.VERSION            = '1.46.0'
+K.VERSION            = '1.47.0'
 -- CuePort's own API address. Until v1.38 the script talked to the older
 -- workers.dev address of the same service; that one stays up for copies of the
 -- script that have not updated yet, so nobody is cut off by this change.
@@ -116,6 +116,7 @@ K.AB_DIR_NAME            = 'CuePort A-B'
 -- it is not there. Keeping it out of the project folder means we touch nothing the
 -- user did not ask us to touch.
 K.ART_DIR_NAME           = 'artwork'
+K.ART_TILE_HEAD          = 52   -- Entwurf: the cover in the compact header
 K.ART_TILE               = 144  -- side of the cover tile in the production header
 -- How far the cover's ring reaches. It cannot simply grow: the tile's right
 -- edge IS the card's content edge, and UI.shadow paints through a replacing
@@ -6773,7 +6774,7 @@ K.PICKER_BOTTOM_PAD = 16
 -- on the edge of stepping aside and the waveform beside it was as thin as it
 -- is ever allowed to be. The height floor is whatever the content measures,
 -- capped so it can never ask for more than a laptop screen.
-K.MAIN_MIN_W     = 890
+K.MAIN_MIN_W     = 560   -- Entwurf: was 890; the compact pages fit in 560
 K.MAIN_MIN_H_CAP = 800
 
 -- Blend two 0xRRGGBBAA colours. Used for the pulse on a button that is asking
@@ -6825,9 +6826,7 @@ function UI.menuItems()
       state.screen = 'main'
       state.showPickerOverride = false
     end)
-    if state.boundProductionId and not state.syncInProgress then
-      add('##m_sync', UI.syncLabel(), nil, function() UI.syncPress() end)
-    end
+    -- Entwurf: no "Sync" entry -- it is the symbol on the production card.
     add('##m_change', 'Change production', { active = onPicker }, function()
       state.showPickerOverride = true
       state.screen = 'main'
@@ -6844,12 +6843,14 @@ function UI.menuItems()
   end)
   -- The update lives on the Dependencies page, so that entry carries the hint.
   -- Without it the feature exists and nobody notices.
-  local depsLabel = 'Dependencies'
-  if Upd.st().onDisk or Upd.available() then depsLabel = depsLabel .. ' - update' end
-  add('##m_deps', depsLabel, { active = state.screen == 'deps' }, function()
-    state.previousScreen = state.screen
-    state.screen = 'deps'
-  end)
+  -- Entwurf: Dependencies only when there is an update to fetch; otherwise
+  -- it lives in Settings > Advanced.
+  if Upd.st().onDisk or Upd.available() or state.screen == 'deps' then
+    add('##m_deps', 'Update available', { active = state.screen == 'deps' }, function()
+      state.previousScreen = state.screen
+      state.screen = 'deps'
+    end)
+  end
   sep()
   if state.token then
     add('##m_logout', 'Log out', { dim = true }, function() logout() end)
@@ -7199,7 +7200,9 @@ function UI.commentsPlace(roomHere)
   end
   if state.commentsPos == 'below' then return 'below' end
   if roomHere and roomHere >= K.COMMENTS_MIN_ROOM then return 'left' end
-  return nil
+  -- Entwurf (2026-12-07): too narrow for the column (a docker at the side)
+  -- means below the player, not gone -- the list is the reason to dock it.
+  return 'below'
 end
 
 -- One name for a comment, used by both the list and the strip. Cached rows
@@ -7551,6 +7554,14 @@ function UI.commentList(w, h, below)
     ImGui.PushStyleColor(ctx, ImGui.Col_Text(), CP_COLORS.sectionText)
     ImGui.Text(ctx, 'COMMENTS')
     ImGui.PopStyleColor(ctx)
+    -- Entwurf: the one place the count stands (it was in the sync line AND
+    -- under the strip, and the two counted differently).
+    if #(comments or {}) > 0 then
+      ImGui.SameLine(ctx, 0, 6)
+      ImGui.PushStyleColor(ctx, ImGui.Col_Text(), CP_COLORS.textDim)
+      ImGui.Text(ctx, tostring(#comments))
+      ImGui.PopStyleColor(ctx)
+    end
     ImGui.PopFont(ctx)
     -- The status beside the heading rather than under it: it is a receipt, and
     -- a line of its own pushed the whole conversation down every time one was
@@ -8218,37 +8229,23 @@ function UI.settings()
 
     UI.rowSep()
 
-    -- Lives here rather than in the menu: the menu is for things you do, and
-    -- this is a choice about the layout that stays put once it is made.
-    local clHit, clVal
-    UI.row('Comment list',
-           'A list of every comment on the version. Hovering a pin lights its ' ..
-           'comment; clicking a comment moves the cursor to its pin.',
-           32, function() clHit, clVal = UI.toggle('##commentlist', state.commentsOpen) end,
-           nil, K.TOGGLE_H)
-    if clHit then
-      state.commentsOpen = clVal
-      setGlobalExt(K.COMMENTS_OPEN_KEY, clVal and '1' or '0')
-    end
-
-    UI.rowSep()
-
-    -- Where the list goes. Offered whether or not the list is on: choosing the
-    -- place first and switching it on second is a perfectly good order.
-    local posLabels = { 'Beside', 'Below' }
-    local posW      = UI.segmentedMinW(posLabels)
+    -- Entwurf: one switch instead of "Comment list" on/off plus its position.
+    local posLabels = { 'Beside', 'Below', 'Off' }
+    local posW      = UI.segmentedMinW(posLabels) + 12
+    local cur = (not state.commentsOpen) and 3 or ((state.commentsPos == 'below') and 2 or 1)
     local posPick
-    UI.row('Comment list position',
-           'Beside: a column next to the waveform. It needs the room, so a ' ..
-           'narrow window leaves it out. Below: under the production, full ' ..
-           'width, so it fits any window and docker.',
-           posW, function()
-             posPick = UI.segmented('##commentpos', posLabels,
-                                    state.commentsPos == 'below' and 2 or 1, posW)
-           end, nil, 28)
+    UI.row('Comments',
+           'Beside: a column next to the waveform (needs a wide window). Below: ' ..
+           'under the player, full width. Off: only the pins on the waveform.',
+           posW, function() posPick = UI.segmented('##commentpos', posLabels, cur, posW) end,
+           nil, 28)
     if posPick then
-      state.commentsPos = (posPick == 2) and 'below' or 'left'
-      setGlobalExt(K.COMMENTS_POS_KEY, state.commentsPos)
+      state.commentsOpen = posPick ~= 3
+      setGlobalExt(K.COMMENTS_OPEN_KEY, state.commentsOpen and '1' or '0')
+      if posPick ~= 3 then
+        state.commentsPos = (posPick == 2) and 'below' or 'left'
+        setGlobalExt(K.COMMENTS_POS_KEY, state.commentsPos)
+      end
     end
   end)
 
@@ -8420,6 +8417,44 @@ function UI.settings()
 
   -- No Account tile: log out and quit are navigation, so they live in the menu.
 
+  -- Entwurf "kompakte Oberflaeche": eight tiles become four, plus one
+  -- "Advanced" that is closed until opened (cached files, diagnostics,
+  -- dependencies). Same rows, fewer headings.
+  do
+    local byId = {}
+    for _, p in ipairs(panels) do byId[p.id] = p end
+    local function join(...)
+      local parts = { ... }
+      return function()
+        for i, p in ipairs(parts) do
+          if i > 1 then UI.rowSep() end
+          p.draw()
+        end
+      end
+    end
+    panels = {
+      { id = 'general', title = 'General', draw = join(byId.startup, byId.updates) },
+      { id = 'look',    title = 'Look',    draw = byId.look.draw },
+      { id = 'window',  title = 'Window',  draw = join(byId.window, byId.quick) },
+      { id = 'ruler',   title = 'Project markers', draw = byId.ruler.draw },
+    }
+    state.setAdvanced = state.setAdvanced or false
+    panels[#panels+1] = { id = 'adv', title = 'Advanced', full = true, draw = function()
+      local x, y = ImGui.GetCursorScreenPos(ctx)
+      local lbl = 'Cached files, diagnostics, dependencies'
+      if ImGui.Selectable(ctx, '     ' .. lbl .. '##advtoggle', false) then
+        state.setAdvanced = not state.setAdvanced
+      end
+      UI.disclosure(ImGui.GetWindowDrawList(ctx), x, y + 4, state.setAdvanced, CP_COLORS.textDim)
+      if state.setAdvanced then
+        ImGui.Dummy(ctx, 0, 6)
+        byId.ab.draw()
+        UI.rowSep()
+        byId.diag.draw()
+      end
+    end }
+  end
+
   -- ── Layout ──────────────────────────────────────────────────────────────
   -- Two columns once there is room for them; one below that. The threshold is
   -- about the tile, not the screen: half of it has to stay wide enough for a
@@ -8444,7 +8479,9 @@ function UI.settings()
   end
 
   for i, p in ipairs(panels) do
-    if twoCol then
+    if p.full then
+      body(p)
+    elseif twoCol then
       if ImGui.BeginChild(ctx, 'tile_' .. p.id, colW, 0, tileFlags) then
         body(p)
         ImGui.EndChild(ctx)
@@ -8688,73 +8725,46 @@ function UI.about()
     UI.kv('Version', 'v' .. K.VERSION)
   end)
 
-  -- Same two-column rule as Settings: the threshold is about a tile staying
-  -- readable at half width, not about the screen.
-  local availW = ImGui.GetContentRegionAvail(ctx)
-  local GAP    = 14
-  local tileFlags = nil
-  if HAS_CARDS then
-    tileFlags = ImGui.ChildFlags_AutoResizeY()
-    if ImGui.ChildFlags_AlwaysAutoResize then
-      tileFlags = tileFlags | ImGui.ChildFlags_AlwaysAutoResize()
+  -- Entwurf "kompakte Oberflaeche" (2026-12-07): two cards open -- what this
+  -- is in two sentences, and what it changes in your project (the list that
+  -- has to stay). Everything else (how it works, what leaves the machine,
+  -- warranty, licenses) behind one "More" that is closed until opened.
+  do
+    local byId = {}
+    for _, pn in ipairs(panels) do byId[pn.id] = pn end
+    local function card(id, title, draw)
+      UI.section(title)
+      local c = UI.cardBegin('abt_' .. id)
+      draw()
+      UI.cardEnd(c)
     end
-  end
-  local twoCol = tileFlags ~= nil and availW >= 640
-  local colW   = twoCol and math.floor((availW - GAP) / 2) or 0
-
-  local function body(pn)
-    UI.section(pn.title)
-    local card = UI.cardBegin('abt_' .. pn.id)
-    pn.draw()
-    UI.cardEnd(card)
-  end
-
-  if not twoCol then
-    for _, pn in ipairs(panels) do body(pn) end
+    card('what2', 'CuePort Sync', function()
+      UI.para('CuePort is the studio platform around your DAW: artists, versions and ' ..
+              'feedback. This script brings the comments, versions and waveform into ' ..
+              'REAPER. Nothing leaves REAPER except a render you send and the replies you write.', true)
+      ImGui.Dummy(ctx, 0, 6)
+      UI.linkRow('cueport.app', 'https://cueport.app', nil, 'site2')
+      UI.rowSep()
+      UI.kv('Version', 'v' .. K.VERSION)
+    end)
+    if byId.project then card('project', byId.project.title, byId.project.draw) end
     ImGui.Dummy(ctx, 0, 8)
-    return
-  end
-
-  -- Two columns as two stacks, not as a row of pairs. A row is as tall as its
-  -- taller tile, so a short card beside a long one leaves the difference
-  -- standing as dead space -- and on this screen one card is a paragraph and
-  -- the next is six bullets, so that difference was most of a screen.
-  --
-  -- Which card goes where is decided from the heights the last frame actually
-  -- came out at: a guess made from the content would drift the moment anyone
-  -- edits a sentence. The first frame has nothing to go on and splits evenly;
-  -- the width of a column does not depend on the split, so the heights do not
-  -- either, and it settles on the frame after and stays settled.
-  state.aboutH = state.aboutH or {}
-  local cols = { {}, {} }
-  local hgt  = { 0, 0 }
-  for _, pn in ipairs(panels) do
-    -- `or 220` alone would not do: a measurement of zero is a number, and zero
-    -- is true in Lua, so one bad frame -- a build without GetCursorPosY, a card
-    -- whose BeginChild came back false -- would leave every card weighing
-    -- nothing and the whole screen in the first column, permanently. Anything
-    -- that is not a real height falls back to the even split instead.
-    local h = state.aboutH[pn.id]
-    if type(h) ~= 'number' or h <= 1 then h = 220 end
-    local c = (hgt[1] <= hgt[2]) and 1 or 2
-    cols[c][#cols[c] + 1] = pn
-    hgt[c] = hgt[c] + h
-  end
-
-  for c = 1, 2 do
-    if ImGui.BeginChild(ctx, 'abcol_' .. c, colW, 0, tileFlags) then
-      for _, pn in ipairs(cols[c]) do
-        local y0 = ImGui.GetCursorPosY and ImGui.GetCursorPosY(ctx)
-        body(pn)
-        local y1 = ImGui.GetCursorPosY and ImGui.GetCursorPosY(ctx)
-        if y0 and y1 and (y1 - y0) > 1 then state.aboutH[pn.id] = y1 - y0 end
-      end
-      ImGui.EndChild(ctx)
+    local x, y = ImGui.GetCursorScreenPos(ctx)
+    if ImGui.Selectable(ctx, '     More: the platform, privacy, licenses##abtmore', false) then
+      state.aboutMore = not state.aboutMore
     end
-    if c == 1 then ImGui.SameLine(ctx, 0, GAP) end
+    UI.disclosure(ImGui.GetWindowDrawList(ctx), x, y + 4, state.aboutMore, CP_COLORS.textDim)
+    if state.aboutMore then
+      -- 'what' first: the two sentences on top name the script, this names the
+      -- platform (own logins, versions, steps, sessions, Spotify) -- the page a
+      -- visitor from the forum reads, and the only place that says it.
+      for _, id in ipairs({ 'what', 'how', 'privacy', 'warranty', 'licenses' }) do
+        local pn = byId[id]
+        if pn then card(id, pn.title, pn.draw) end
+      end
+    end
+    ImGui.Dummy(ctx, 0, 8)
   end
-
-  ImGui.Dummy(ctx, 0, 8)
 end
 
 -- Footer has been collapsed into the header (Settings + signed-in indicator
@@ -8948,6 +8958,81 @@ function UI.spinner(size)
     ImGui.DrawList_AddCircle(dl, cx, cy, rad, CP_COLORS.accent, 0, 2)
   end
   ImGui.Dummy(ctx, size, size)
+end
+
+-- Tabs drawn as words with an underline (Entwurf, 2026-12-07): the
+-- segmented switch already means "choose a setting" on this page, a tab
+-- means "a different page". Returns the index pressed, or nil.
+function UI.tabs(id, labels, active)
+  local dl = ImGui.GetWindowDrawList(ctx)
+  local x0, y0 = ImGui.GetCursorScreenPos(ctx)
+  local avail = ImGui.GetContentRegionAvail(ctx)
+  local h = UI.lineH() + 12
+  local pick
+  for i, l in ipairs(labels) do
+    if i > 1 then ImGui.SameLine(ctx, 0, 22) end
+    local x, y = ImGui.GetCursorScreenPos(ctx)
+    local w = ImGui.CalcTextSize(ctx, l)
+    if ImGui.InvisibleButton(ctx, id .. i, w, h) then pick = i end
+    local hov = ImGui.IsItemHovered(ctx) == true
+    local col = (i == active) and CP_COLORS.text or (hov and CP_COLORS.text or CP_COLORS.textDim)
+    ImGui.DrawList_AddText(dl, x, y + 4, col, l)
+    if i == active then
+      ImGui.DrawList_AddRectFilled(dl, x, y + h - 2, x + w, y + h, CP_COLORS.accent, 1)
+    end
+  end
+  ImGui.DrawList_AddRectFilled(dl, x0, y0 + h, x0 + avail, y0 + h + 1, CP_COLORS.rowSep)
+  ImGui.Dummy(ctx, 0, 8)
+  return pick
+end
+
+-- A square button with a drawn symbol (Entwurf "kompakte Oberflaeche",
+-- 2026-12-07). Drawn rather than typed, like UI.tick: the arrows are in Inter,
+-- but a machine without the bundled faces falls back to a font that may not
+-- have them. The words that used to stand on the button go into `tip`.
+function UI.iconButton(id, kind, tip, size, active)
+  size = size or K.BTN_H
+  local x, y = ImGui.GetCursorScreenPos(ctx)
+  local hit  = ImGui.InvisibleButton(ctx, id, size, size)
+  local hov  = ImGui.IsItemHovered(ctx) == true
+  local dl   = ImGui.GetWindowDrawList(ctx)
+  ImGui.DrawList_AddRectFilled(dl, x, y, x + size, y + size,
+    hov and CP_COLORS.hover or CP_COLORS.card, 6)
+  ImGui.DrawList_AddRect(dl, x, y, x + size, y + size, CP_COLORS.border, 6, 0, 1)
+  local col = (hov or active) and CP_COLORS.accent or CP_COLORS.textDim
+  local cx, cy = x + size / 2, y + size / 2
+  local s = size * 0.27
+  local function line(ax, ay, bx, by) ImGui.DrawList_AddLine(dl, ax, ay, bx, by, col, 1.6) end
+  if kind == 'sync' and ImGui.DrawList_PathArcTo then
+    local a0, a1 = math.pi * 0.15, math.pi * 1.75
+    ImGui.DrawList_PathArcTo(dl, cx, cy, s, a0, a1)
+    ImGui.DrawList_PathStroke(dl, col, 0, 1.6)
+    local ex, ey = cx + s * math.cos(a1), cy + s * math.sin(a1)
+    local tx, ty = -math.sin(a1), math.cos(a1)          -- direction of travel
+    local nx, ny = math.cos(a1), math.sin(a1)           -- outward
+    local h = 3.6
+    ImGui.DrawList_AddTriangleFilled(dl, ex + tx * h, ey + ty * h,
+      ex + nx * h - tx * 1.5, ey + ny * h - ty * 1.5,
+      ex - nx * h - tx * 1.5, ey - ny * h - ty * 1.5, col)
+  elseif kind == 'upload' then
+    line(cx, cy + s, cx, cy - s)
+    line(cx, cy - s, cx - s * 0.7, cy - s * 0.3)
+    line(cx, cy - s, cx + s * 0.7, cy - s * 0.3)
+    line(cx - s, cy + s + 2, cx + s, cy + s + 2)
+  elseif kind == 'back' then
+    line(cx + s, cy, cx - s, cy)
+    line(cx - s, cy, cx - s * 0.3, cy - s * 0.7)
+    line(cx - s, cy, cx - s * 0.3, cy + s * 0.7)
+  elseif kind == 'plus' then
+    line(cx - s, cy, cx + s, cy); line(cx, cy - s, cx, cy + s)
+  elseif kind == 'close' then
+    line(cx - s * 0.8, cy - s * 0.8, cx + s * 0.8, cy + s * 0.8)
+    line(cx - s * 0.8, cy + s * 0.8, cx + s * 0.8, cy - s * 0.8)
+  else
+    ImGui.DrawList_AddCircle(dl, cx, cy, s, col, 0, 1.6)
+  end
+  if hov and tip and ImGui.SetTooltip then ImGui.SetTooltip(ctx, tip) end
+  return hit
 end
 
 -- What the header should say about updates, or nil. Kept apart from the
@@ -9163,35 +9248,59 @@ function UI.errorCard(msg)
 end
 
 function UI.login()
-  UI.section('Connect')
+  -- Entwurf "kompakte Oberflaeche": the code field first, one main button.
+  -- Getting a code and the old browser approval are links, not two more
+  -- purple buttons of the same weight.
+  ImGui.Dummy(ctx, 0, 4)
   local card = UI.cardBegin('logincard')
   if card.open then
-    if ImGui.PushTextWrapPos then ImGui.PushTextWrapPos(ctx, 0) end
-    ImGui.Text(ctx,
-      'Open CuePort in your browser, generate a pairing code there, and ' ..
-      'enter it below to connect this Reaper to your studio.')
-    if ImGui.PopTextWrapPos then ImGui.PopTextWrapPos(ctx) end
-    ImGui.Dummy(ctx, 0, 10)
-    if UI.primaryButton('Open CuePort in browser', 220) then openUrl(K.PAIR_URL) end
-    ImGui.Dummy(ctx, 0, 12)
-    ImGui.PushFont(ctx, FONT, K.FONT_SMALL)
-    ImGui.PushStyleColor(ctx, ImGui.Col_Text(), CP_COLORS.textDim)
-    ImGui.Text(ctx, 'PAIRING CODE')
-    ImGui.PopStyleColor(ctx)
+    ImGui.PushFont(ctx, FONT_BOLD, K.FONT_LEAD)
+    ImGui.Text(ctx, 'Connect to your studio')
     ImGui.PopFont(ctx)
-    ImGui.SetNextItemWidth(ctx, 220)
-    local _, val = ImGui.InputTextWithHint(ctx, '##cppair', 'XXXX-XXXX', state.pairCode or '')
-    state.pairCode = val
-    ImGui.Dummy(ctx, 0, 10)
-    if UI.primaryButton('Connect', 220) then submitPairing() end
-    -- Uebergangsweise bleibt der klassische Browser-Freigabe-Weg erreichbar,
-    -- solange der Worker beide Wege haelt. Faellt beim Cutover mit den alten
-    -- device/*-Endpunkten wieder weg.
     ImGui.Dummy(ctx, 0, 8)
-    if UI.primaryButton('Classic browser approval', 220) then startPairing() end
+    local H = K.SEG_H
+    local btn = 'Connect'
+    local bw = ImGui.CalcTextSize(ctx, btn) + 36
+    local avail = ImGui.GetContentRegionAvail(ctx)
+    ImGui.SetNextItemWidth(ctx, math.max(120, math.min(260, avail - bw - 8)))
+    local fp = ImGui.StyleVar_FramePadding and ImGui.StyleVar_FramePadding()
+    if fp then ImGui.PushStyleVar(ctx, fp, 10, (H - UI.lineH()) / 2) end
+    local _, val = ImGui.InputTextWithHint(ctx, '##cppair', 'Pairing code  XXXX-XXXX', state.pairCode or '')
+    if fp then ImGui.PopStyleVar(ctx, 1) end
+    state.pairCode = val
+    ImGui.SameLine(ctx, 0, 8)
+    if UI.primaryButton(btn, bw, H) then submitPairing() end
+    ImGui.Dummy(ctx, 0, 6)
+    ImGui.PushFont(ctx, FONT, K.FONT_SMALL)
+    ImGui.TextDisabled(ctx, 'No code yet?')
+    ImGui.SameLine(ctx, 0, 6)
+    if UI.linkText('Get one in CuePort', '##getcode') then openUrl(K.PAIR_URL) end
+    -- The second link only beside the first when it fits (a narrow docker).
+    local alt = 'Approve in the browser instead'
+    ImGui.SameLine(ctx, 0, 6)
+    if ImGui.GetContentRegionAvail(ctx) >= ImGui.CalcTextSize(ctx, '\u{b7} ' .. alt) + 12 then
+      ImGui.TextDisabled(ctx, '\u{b7}')
+      ImGui.SameLine(ctx, 0, 6)
+    else
+      if ImGui.NewLine then ImGui.NewLine(ctx) else ImGui.Dummy(ctx, 0, 0) end
+    end
+    if UI.linkText('Approve in the browser instead', '##classic') then startPairing() end
+    ImGui.PopFont(ctx)
   end
   UI.cardEnd(card)
   UI.errorCard()
+end
+
+-- A word that behaves like a link: accent colour, underline on hover.
+function UI.linkText(label, id)
+  local x, y = ImGui.GetCursorScreenPos(ctx)
+  local w, h = ImGui.CalcTextSize(ctx, label)
+  local hit = ImGui.InvisibleButton(ctx, id, w, h)
+  local hov = ImGui.IsItemHovered(ctx) == true
+  local dl = ImGui.GetWindowDrawList(ctx)
+  ImGui.DrawList_AddText(dl, x, y, hov and CP_COLORS.text or CP_COLORS.accent, label)
+  if hov then ImGui.DrawList_AddLine(dl, x, y + h, x + w, y + h, CP_COLORS.text, 1) end
+  return hit
 end
 
 function UI.pairing()
@@ -9288,15 +9397,25 @@ function UI.pickerProdRow(p, prefix, full)
   local feat = (not whole and p.feat and p.feat ~= '') and ('feat. ' .. p.feat) or nil
   local px, py = ImGui.GetCursorScreenPos(ctx)
   local availW = ImGui.GetContentRegionAvail(ctx) or 0
-  if ImGui.Selectable(ctx, '##cpprod_' .. p.id, false, 0, 0, 0) then
-    bindProduction(p, UI.pickerOpenType(p))
+  local isCur = state.boundProductionId ~= nil and p.id == state.boundProductionId
+  if ImGui.Selectable(ctx, '##cpprod_' .. p.id, isCur, 0, 0, 0) then
+    if isCur then state.showPickerOverride = false
+    else bindProduction(p, UI.pickerOpenType(p)) end
   end
   -- Painted, and clipped to the row: a long title must not run past the
   -- edge (a row wider than its region lets the window be dragged sideways).
   local dl = ImGui.GetWindowDrawList(ctx)
   local tw = ImGui.CalcTextSize(ctx, title) or 0
-  local shown = UI.ellipsisEnd(title, availW)
-  ImGui.DrawList_AddText(dl, px, py, CP_COLORS.text, shown)
+  local curTag = isCur and 'open' or nil
+  local tagW = 0
+  if curTag then
+    ImGui.PushFont(ctx, FONT, K.FONT_SMALL)
+    tagW = ImGui.CalcTextSize(ctx, curTag) + 12
+    ImGui.DrawList_AddText(dl, px + availW - tagW + 12, py + 2, CP_COLORS.accent, curTag)
+    ImGui.PopFont(ctx)
+  end
+  local shown = UI.ellipsisEnd(title, availW - tagW)
+  ImGui.DrawList_AddText(dl, px, py, isCur and CP_COLORS.accent or CP_COLORS.text, shown)
   if feat and shown == title then
     local room = availW - tw - 6
     if room > 30 then
@@ -9316,63 +9435,40 @@ function UI.pickerOpenType(p)
 end
 
 function UI.picker()
-  -- Cancel row — only shown when there's an existing binding we could return
-  -- to. Lets the user back out of a "Change project..." click without losing
-  -- their current binding.
-  if state.boundProductionId and state.boundProduction then
-    UI.section('Current production')
-    local cur = UI.cardBegin('pickercur')
-    if cur.open then
-      local bp = state.boundProduction
-      local backW = 150
-      -- Both measured before anything is drawn, because SetCursorPosX is
-      -- absolute: placing the button from where the text happened to end would
-      -- put it somewhere different for every title.
-      local avail = ImGui.GetContentRegionAvail(ctx)
-      local x0    = ImGui.GetCursorPosX(ctx)
-      -- Artist over title, the same shape the bound screen gives them, so the
-      -- thing you are leaving looks like the thing you would go back to.
-      ImGui.BeginGroup(ctx)
-      ImGui.PushFont(ctx, FONT, K.FONT_SMALL)
-      ImGui.PushStyleColor(ctx, ImGui.Col_Text(), CP_COLORS.textDim)
-      ImGui.Text(ctx, (bp.artist_name or '-'):upper())
-      ImGui.PopStyleColor(ctx)
-      ImGui.PopFont(ctx)
-      -- Wrapped short of the button: an artist and title of any length would
-      -- otherwise make this row wider than the window, and content wider than
-      -- its window can be dragged sideways.
-      if ImGui.PushTextWrapPos then
-        ImGui.PushTextWrapPos(ctx, ImGui.GetCursorPosX(ctx) + math.max(80, avail - backW - 12))
-      end
-      ImGui.Text(ctx, UI.songTitel(bp))
-      if ImGui.PopTextWrapPos then ImGui.PopTextWrapPos(ctx) end
-      ImGui.EndGroup(ctx)
-      ImGui.SameLine(ctx)
-      ImGui.SetCursorPosX(ctx, x0 + math.max(0, avail - backW))
-      if ImGui.Button(ctx, 'Back to it', backW, K.BTN_H) then
+  -- Entwurf "kompakte Oberflaeche" (2026-12-07): no headings and no card for
+  -- the current production. One row: back (when there is something to go back
+  -- to), search, new, refresh. The current production is lit in the list, and
+  -- its artist is open.
+  local bound = state.boundProductionId and state.boundProduction
+  if bound then
+    state.expandedArtists = state.expandedArtists or {}
+    local an = state.boundProduction.artist_name
+    if an and state.expandedArtists[an] == nil then state.expandedArtists[an] = true end
+  end
+  do
+    local H = K.SEG_H
+    local availS = ImGui.GetContentRegionAvail(ctx)
+    local icons = (bound and (H + 8) or 0) + (UI.canNewProd() and (H + 8) or 0) + (H + 8)
+    if bound then
+      if UI.iconButton('##pickback', 'back', 'Back to ' .. UI.songTitel(state.boundProduction), H) then
         state.showPickerOverride = false
       end
+      ImGui.SameLine(ctx, 0, 8)
     end
-    UI.cardEnd(cur)
-  end
-
-  UI.section('Choose a production')
-  local search = UI.cardBegin('pickersearch')
-  if search.open then
-    local availS  = ImGui.GetContentRegionAvail(ctx)
-    local refresh = 90
-    ImGui.SetNextItemWidth(ctx, math.max(80, availS - refresh - 8))
-    local ch, val = ImGui.InputTextWithHint(ctx, '##filter', 'Search...', state.filterText)
+    ImGui.SetNextItemWidth(ctx, math.max(80, availS - icons))
+    local fp = ImGui.StyleVar_FramePadding and ImGui.StyleVar_FramePadding()
+    if fp then ImGui.PushStyleVar(ctx, fp, 10, (H - UI.lineH()) / 2) end
+    local ch, val = ImGui.InputTextWithHint(ctx, '##filter', 'Search productions...', state.filterText)
+    if fp then ImGui.PopStyleVar(ctx, 1) end
     if ch then state.filterText = val end
-    ImGui.SameLine(ctx, 0, 8)
-    if ImGui.Button(ctx, 'Refresh', refresh, K.BTN_H) then loadProductions() end
-    -- A production that does not exist yet (worker feature `anlegen`): its own page, back here on Cancel.
     if UI.canNewProd() then
-      ImGui.Dummy(ctx, 0, 2)
-      if UI.quietButton('+ New production##npopen', math.min(180, availS)) then UI.newProdOpen() end
+      ImGui.SameLine(ctx, 0, 8)
+      if UI.iconButton('##npopen', 'plus', 'New production', H) then UI.newProdOpen() end
     end
+    ImGui.SameLine(ctx, 0, 8)
+    if UI.iconButton('##pickrefresh', 'sync', 'Refresh the list', H) then loadProductions() end
+    ImGui.Dummy(ctx, 0, 4)
   end
-  UI.cardEnd(search)
 
   if state.productionsFetching then
     ImGui.Dummy(ctx, 0, 8)
@@ -9893,101 +9989,142 @@ function UI.versionRow(trailing, trailingW)
   if not list then return false end
   local cur = UI.activeVersion()
   local types, have = UI.versionTypes(list)
-  -- What is open. Never a kind the production does not have: the fallback is
-  -- the first kind there IS something of, not simply the first name on the list.
   local curType = cur and cur.track_type or nil
   if not curType then
     for _, tt in ipairs(types) do
       if have[tt] then curType = tt; break end
     end
   end
-
-  -- No caption over it: a row of "v1 v2 v3" says what it is, and a label would
-  -- cost a line in the one part of the card that is already three rows deep.
-  --
-  -- The kinds are always shown, including the ones this production has nothing
-  -- of -- they are what says which kind is on screen, and that answer is needed
-  -- whether or not there is a second one to switch to.
+  -- Entwurf "kompakte Oberflaeche": track switch, version pills and the
+  -- upload button on ONE line when they fit. The switch only when there is a
+  -- second track to switch to; with one, the pills say enough.
   local labels, activeIdx, off = {}, 1, {}
   for i, tt in ipairs(types) do
     labels[i] = UI.versionTypeLabel(tt)
     if tt == curType then activeIdx = i end
     if not have[tt] then off[i] = true end
   end
+  local showSwitch = #types > 1
   local availT = ImGui.GetContentRegionAvail(ctx)
+  if UI.rowMaxW and UI.rowMaxW < availT then availT = UI.rowMaxW end
   local rowX0  = ImGui.GetCursorPosX(ctx)
-  -- The switcher keeps what it needs; the trailing control gets the rest, and
-  -- only if what is left over is still enough for the switcher to read as one.
-  local paired, trailX = false, nil
-  -- The switcher's floor is what its labels need, not a fixed 160: with the
-  -- studio's own tracks there can be five of them, and paired on a floor of 160
-  -- they ran on under the button beside them (seen in REAPER, 2026-11-16).
-  -- Then the button takes a line of its own instead.
-  if trailing and trailingW then
-    paired, trailX = UI.pairOnRow(availT, 0, 0, trailingW,
-                                  math.max(160, UI.segmentedMinW(labels)))
+  local pick, pickV
+
+  ImGui.PushFont(ctx, FONT, K.FONT_SMALL)
+  local vers, pw = UI.versionsOfType(list, curType), {}
+  local pillsW = 0
+  for i, v in ipairs(vers) do
+    pw[i] = math.max(34, ImGui.CalcTextSize(ctx, 'v' .. tostring(v.version_number or '?')) + 20)
+    pillsW = pillsW + pw[i] + (i > 1 and 6 or 0)
   end
-  -- More kinds than the switch can hold whole (the studio's tracks plus every
-  -- further mix: seven ran their labels into each other in REAPER, 2026-11-30)
-  -- become pills that wrap, like the upload page's. The button beside then
-  -- takes a line of its own.
-  local pick
-  if UI.segmentedMinW(labels) > availT then
-    paired = false
-    ImGui.PushFont(ctx, FONT, K.FONT_SMALL)
-    local used, first = 0, true
-    for i, l in ipairs(labels) do
-      local w = math.max(34, ImGui.CalcTextSize(ctx, l) + 20)
-      if first then
-        used, first = w, false
-      elseif used + 6 + w <= availT then
-        ImGui.SameLine(ctx, 0, 6)
-        used = used + 6 + w
-      else
-        used = w
+  ImGui.PopFont(ctx)
+
+  -- Track choice: the segmented switch while it fits on the line with the
+  -- pills and the upload button; a dropdown when it does not (five tracks plus
+  -- mixes ran to three lines in the first draft).
+  local swW, useCombo = 0, false
+  local trailW0 = (trailing and trailingW) and (trailingW + 12) or 0
+  if showSwitch then
+    swW = UI.segmentedMinW(labels) + 4 * #labels
+    if swW + 12 + pillsW + trailW0 > availT then
+      useCombo = true
+      local widest = 0
+      for _, l in ipairs(labels) do
+        local tw = ImGui.CalcTextSize(ctx, l)
+        if tw > widest then widest = tw end
       end
-      if UI.pill('##cpvtype_' .. tostring(types[i]), l, i == activeIdx, w, nil, off[i]) then
-        pick = i
+      swW = math.min(availT, widest + 44)
+    end
+  end
+  -- One track: its name as a quiet label in front of the pills, so the row
+  -- still says what is open.
+  local single = (not showSwitch) and labels[activeIdx] or nil
+  local singleW = 0
+  if single then
+    ImGui.PushFont(ctx, FONT, K.FONT_SMALL)
+    singleW = ImGui.CalcTextSize(ctx, single) + 10
+    ImGui.PopFont(ctx)
+  end
+  local trailW = (trailing and trailingW) and (trailingW + 12) or 0
+  local leftW  = singleW + swW + ((swW > 0 and #vers > 0) and 12 or 0) + pillsW
+  local oneRow = leftW + trailW <= availT
+  local paired = trailing and trailingW and (leftW + trailW <= availT or swW + trailW <= availT)
+
+  if swW > 0 and useCombo then
+    ImGui.SetNextItemWidth(ctx, swW)
+    local fp = ImGui.StyleVar_FramePadding and ImGui.StyleVar_FramePadding()
+    if fp then ImGui.PushStyleVar(ctx, fp, 10, (K.SEG_H - UI.lineH()) / 2) end
+    if ImGui.BeginCombo(ctx, '##cpvtypecombo', labels[activeIdx]) then
+      for i, l in ipairs(labels) do
+        local flags = off[i] and ImGui.SelectableFlags_Disabled and ImGui.SelectableFlags_Disabled() or 0
+        -- The name of an empty delivery track already says "(empty)".
+        local tag = (off[i] and not l:find('(empty)', 1, true)) and '  (empty)' or ''
+        -- Not chosen even where the build has no disabled flag.
+        if ImGui.Selectable(ctx, l .. tag .. '##t' .. i, i == activeIdx, flags) and not off[i] then
+          pick = i
+        end
+      end
+      ImGui.EndCombo(ctx)
+    end
+    if fp then ImGui.PopStyleVar(ctx, 1) end
+    if oneRow and #vers > 0 then ImGui.SameLine(ctx, 0, 12) end
+  elseif swW > 0 then
+    local p2 = UI.segmented('##cpvtype', labels, activeIdx, swW, off)
+    if p2 then pick = p2 end
+    if oneRow and #vers > 0 then ImGui.SameLine(ctx, 0, 12) end
+  end
+  local function pills()
+    ImGui.PushFont(ctx, FONT, K.FONT_SMALL)
+    local avail = math.min(ImGui.GetContentRegionAvail(ctx), rowX0 + availT - ImGui.GetCursorPosX(ctx))
+    local used = 0
+    for i, v in ipairs(vers) do
+      if i > 1 then
+        if used + 6 + pw[i] <= avail then ImGui.SameLine(ctx, 0, 6); used = used + 6 + pw[i]
+        else used = pw[i] end
+      else used = pw[i] end
+      if UI.pill('##cpv_' .. tostring(v.id), 'v' .. tostring(v.version_number or '?'),
+                 cur and cur.id == v.id, pw[i], K.SEG_H) then
+        pickV = v
       end
     end
     ImGui.PopFont(ctx)
+  end
+  local rowY0 = ImGui.GetCursorPosY(ctx)
+  if single then
+    local y = ImGui.GetCursorPosY(ctx)
+    ImGui.SetCursorPosY(ctx, y + (K.SEG_H - UI.lineH()) / 2)
+    ImGui.PushFont(ctx, FONT, K.FONT_SMALL)
+    ImGui.TextDisabled(ctx, single)
+    ImGui.PopFont(ctx)
+    ImGui.SameLine(ctx, 0, 10)
+    ImGui.SetCursorPosY(ctx, y)
+  end
+  if oneRow then
+    if #vers > 0 then pills() end
+    if paired then
+      ImGui.SameLine(ctx)
+      ImGui.SetCursorPosX(ctx, rowX0 + availT - trailingW)
+      ImGui.SetCursorPosY(ctx, rowY0)
+      trailing()
+    end
   else
-    local segW = paired and math.min(360, math.max(160, trailX - 12)) or math.min(360, availT)
-    pick = UI.segmented('##cpvtype', labels, activeIdx, segW, off)
+    if paired and swW > 0 then
+      ImGui.SameLine(ctx)
+      ImGui.SetCursorPosX(ctx, rowX0 + availT - trailingW)
+      ImGui.SetCursorPosY(ctx, rowY0)
+      trailing()
+    end
+    if #vers > 0 then pills() end
+    if paired and swW == 0 then
+      ImGui.SameLine(ctx)
+      ImGui.SetCursorPosX(ctx, rowX0 + availT - trailingW)
+      ImGui.SetCursorPosY(ctx, rowY0)
+      trailing()
+    end
   end
   if pick and types[pick] and types[pick] ~= curType then
     UI.switchVersion(UI.newestOfType(list, types[pick]))
   end
-  if paired then
-    ImGui.SameLine(ctx)
-    ImGui.SetCursorPosX(ctx, rowX0 + trailX)
-    trailing()
-  end
-  ImGui.Dummy(ctx, 0, 7)
-
-  -- The versions of that type, newest first. Measured before anything is drawn
-  -- so the row knows where to break: a row of pills wider than the card is the
-  -- classic way to make the whole window draggable sideways.
-  local avail = ImGui.GetContentRegionAvail(ctx)
-  local pickV = nil
-  ImGui.PushFont(ctx, FONT, K.FONT_SMALL)
-  local used, first = 0, true
-  for _, v in ipairs(UI.versionsOfType(list, curType)) do
-    local label = 'v' .. tostring(v.version_number or '?')
-    local w = math.max(34, ImGui.CalcTextSize(ctx, label) + 20)
-    if first then
-      used, first = w, false
-    elseif used + 6 + w <= avail then
-      ImGui.SameLine(ctx, 0, 6)
-      used = used + 6 + w
-    else
-      used = w   -- wrapped onto a new line
-    end
-    if UI.pill('##cpv_' .. tostring(v.id), label, cur and cur.id == v.id, w) then
-      pickV = v
-    end
-  end
-  ImGui.PopFont(ctx)
 
   -- What the studio called this one. Underneath rather than in the pill: a pill
   -- has to stay short enough that a run of them fits, and "final master v3" in
@@ -10307,15 +10444,21 @@ function UI.waveform()
   -- ── Transport + time, on one line under the strip ───────────────────────
   -- Two rows became one: the buttons on the left, the clock hard right where
   -- a transport always puts it.
+  -- Entwurf "kompakte Oberflaeche": one transport row -- play, stop, A/B, and
+  -- on the right where the version starts and the clock. The hint line
+  -- ("n comments · click to seek ...") is gone: the count stands over the
+  -- comment list, and the strip explains itself on hover.
   ImGui.Dummy(ctx, 0, 7)
-  if UI.primaryButton(((playing and not paused) and 'Pause' or 'Play') .. '##wfplay', 84) then
+  local H = K.SEG_H
+  if UI.primaryButton(((playing and not paused) and 'Pause' or 'Play') .. '##wfplay', 68, H) then
     if playing and not paused then r.OnPauseButton() else r.OnPlayButton() end
   end
   ImGui.SameLine(ctx)
-  if ImGui.Button(ctx, 'Stop##wfstop', 70, K.BTN_H) then r.OnStopButton() end
+  if ImGui.Button(ctx, 'Stop##wfstop', 56, H) then r.OnStopButton() end
+  ImGui.SameLine(ctx, 0, 14)
+  UI.abInline(H)
 
   if duration and duration > 0 then
-    -- Position on the left, total on the right, like any transport.
     local pos     = playing and r.GetPlayPosition() or r.GetCursorPosition()
     local atime   = pos + offset
     if atime < 0 then atime = 0 elseif atime > duration then atime = duration end
@@ -10325,43 +10468,160 @@ function UI.waveform()
     ImGui.PushFont(ctx, FONT, K.FONT_SMALL)
     local total   = formatTimestamp(duration)
     local elapsed = formatTimestamp(atime)
-    -- Right-aligned as a pair, measured rather than guessed: "0:03 / 2:41"
-    -- keeps the same right edge whatever the elapsed time reads.
     local pairW   = ImGui.CalcTextSize(ctx, elapsed .. '  /  ' .. total)
-    -- A docker can be 300px wide, and there the buttons plus the clock do not
-    -- fit on one line. Rather than letting the row run past the edge -- which
-    -- is what lets the whole view be dragged sideways -- the clock drops to a
-    -- line of its own, still right-aligned.
-    if avail < pairW + 6 then
+    local chipW   = UI.startChipW()
+    local needW   = pairW + (chipW > 0 and chipW + 14 or 0)
+    if avail < needW + 6 then
       if ImGui.NewLine then ImGui.NewLine(ctx) else ImGui.Dummy(ctx, 0, 0) end
       lx    = ImGui.GetCursorPosX(ctx)
       avail = ImGui.GetContentRegionAvail(ctx)
     end
-    ImGui.SetCursorPosX(ctx, lx + math.max(0, avail - pairW))
+    local rowY = ImGui.GetCursorPosY(ctx)
+    local ty = rowY + (H - UI.lineH()) / 2
+    ImGui.SetCursorPosX(ctx, lx + math.max(0, avail - needW))
+    if chipW > 0 then
+      ImGui.SetCursorPosY(ctx, ty)
+      UI.startChip()
+      ImGui.SameLine(ctx, 0, 14)
+    end
+    ImGui.SetCursorPosY(ctx, ty)
     ImGui.PushStyleColor(ctx, ImGui.Col_Text(), CP_COLORS.text)
     ImGui.Text(ctx, elapsed)
     ImGui.PopStyleColor(ctx)
     ImGui.SameLine(ctx, 0, 0)
+    ImGui.SetCursorPosY(ctx, ty)
     ImGui.PushStyleColor(ctx, ImGui.Col_Text(), CP_COLORS.textDim)
     ImGui.Text(ctx, '  /  ' .. total)
     ImGui.PopStyleColor(ctx)
-    ImGui.Dummy(ctx, 0, 2)
-    local cnt = 0
-    for _, c in ipairs(comments) do
-      if c.timestamp and not c.parent_id then cnt = cnt + 1 end
-    end
-    ImGui.PushStyleColor(ctx, ImGui.Col_Text(), CP_COLORS.textDim)
-    if ImGui.PushTextWrapPos then ImGui.PushTextWrapPos(ctx, 0) end
-    ImGui.Text(ctx, string.format('%d comment%s  \u{b7}  click to seek, hover a pin to read it',
-      cnt, cnt == 1 and '' or 's'))
-    if ImGui.PopTextWrapPos then ImGui.PopTextWrapPos(ctx) end
-    ImGui.PopStyleColor(ctx)
     ImGui.PopFont(ctx)
+    if state.ab.status and not (state.ab.loaded) then
+      ImGui.PushStyleColor(ctx, ImGui.Col_Text(), CP_COLORS.danger)
+      if ImGui.PushTextWrapPos then ImGui.PushTextWrapPos(ctx, 0) end
+      ImGui.Text(ctx, state.ab.status)
+      if ImGui.PopTextWrapPos then ImGui.PopTextWrapPos(ctx) end
+      ImGui.PopStyleColor(ctx)
+    end
   else
     ImGui.PushFont(ctx, FONT, K.FONT_SMALL)
     UI.textDim('Track length unknown, so the cursor and pins stay hidden. Re-upload the version in CuePort to store it.')
     ImGui.PopFont(ctx)
   end
+end
+
+-- ── Version start (Entwurf: in the transport row) ─────────────────────────
+function UI.startSetHere()
+  local pos = r.GetCursorPosition()
+  local ok, err = Markers.saveStart(pos)
+  if ok then
+    state.errorMsg = nil
+    Markers.setVersionStart(pos)
+    for _, v in ipairs(state.versions or {}) do
+      if v.id == state.versionId then v.daw_start = pos end
+    end
+    Markers.followOffset()
+  else
+    state.errorMsg = 'Could not set the version start: ' .. tostring(err)
+  end
+end
+
+function UI.startClear()
+  local ok, err = Markers.saveStart(nil)
+  if ok then
+    state.errorMsg = nil
+    Markers.setVersionStart(nil)
+    for _, v in ipairs(state.versions or {}) do
+      if v.id == state.versionId then v.daw_start = nil end
+    end
+    Markers.followOffset()
+  else
+    state.errorMsg = 'Could not clear the version start: ' .. tostring(err)
+  end
+end
+
+-- Known start: "Starts 0:12", dim. Unknown start: "Set start" in the accent
+-- colour -- the one thing to do, where the start would otherwise be shown
+-- (the founder, 2026-12-07: the card for it was too big).
+function UI.startChipText()
+  if Alb.active() or UI.ohneVersion() then return nil end
+  if not UI.renderStartSet() then return 'Set start', true end
+  return 'Starts ' .. UI.rulerTime(Markers.versionStart())
+end
+
+function UI.startChipW()
+  local t = UI.startChipText()
+  return t and ImGui.CalcTextSize(ctx, t) or 0
+end
+
+-- Small and dim; the explanation is in the tooltip, Clear in a click menu --
+-- a measured start is not changed by accident (the founder's test, 2026-11-04).
+function UI.startChip()
+  local t, unset = UI.startChipText()
+  if not t then return end
+  if unset then
+    ImGui.PushStyleColor(ctx, ImGui.Col_Text(), state.startChipHov and CP_COLORS.text or CP_COLORS.accent)
+    ImGui.Text(ctx, t)
+    ImGui.PopStyleColor(ctx)
+    local hov = ImGui.IsItemHovered(ctx) == true
+    state.startChipHov = hov
+    if hov and ImGui.SetTooltip then
+      ImGui.SetTooltip(ctx, 'Where does this version begin in your project? Put the edit ' ..
+        'cursor there and click. Comment markers and A/B are placed from that point.')
+    end
+    if hov and ImGui.IsMouseClicked and ImGui.IsMouseClicked(ctx, 0) == true then
+      UI.startSetHere()
+    end
+    return
+  end
+  -- A Text item, not a painted string: on a line that began with a button
+  -- ImGui lowers text to the button's baseline, and a painted string beside
+  -- the clock sat four pixels higher than it (seen in REAPER).
+  ImGui.PushStyleColor(ctx, ImGui.Col_Text(), state.startChipHov and CP_COLORS.accent or CP_COLORS.textDim)
+  ImGui.Text(ctx, t)
+  ImGui.PopStyleColor(ctx)
+  local hov = ImGui.IsItemHovered(ctx) == true
+  state.startChipHov = hov
+  local hit = hov and ImGui.IsMouseClicked and ImGui.IsMouseClicked(ctx, 0) == true
+  if hov and ImGui.SetTooltip then
+    ImGui.SetTooltip(ctx, 'Where this version begins in your project. Comment markers ' ..
+      'and A/B are placed from there. Click to clear it.')
+  end
+  if hit and ImGui.OpenPopup then ImGui.OpenPopup(ctx, '##cpstartpop') end
+  if ImGui.BeginPopup and ImGui.BeginPopup(ctx, '##cpstartpop') then
+    if ImGui.Selectable(ctx, 'Clear version start') then UI.startClear() end
+    ImGui.EndPopup(ctx)
+  end
+end
+
+-- A/B inside the transport row: one quiet button before it is loaded, the
+-- switch and a remove symbol after.
+function UI.abInline(H)
+  if not state.boundProductionId or UI.ohneVersion() then return end
+  local tip = 'A/B: hear the CuePort version against your mix. It plays straight to ' ..
+              'outputs 1/2, past your master chain. The audio is kept in a "' ..
+              K.AB_DIR_NAME .. '" folder next to the project.'
+  if state.ab.downloading then
+    UI.spinner(H)
+    return
+  end
+  local loaded = state.ab.loaded and state.ab.forId == state.boundProductionId
+                 and state.ab.forVersion == state.versionId
+  if not loaded then
+    if not state.versionFilename then return end
+    if UI.quietButton('A/B##abload', ImGui.CalcTextSize(ctx, 'A/B') + 26, H) then
+      state.ab.downloading = true
+      state.ab.pendingLoad = true
+      state.ab.frameShown  = false
+      state.ab.status      = nil
+    end
+    if ImGui.IsItemHovered(ctx) == true and ImGui.SetTooltip then ImGui.SetTooltip(ctx, tip) end
+    return
+  end
+  local labels = { 'Mix', 'CuePort' }
+  local pick = UI.segmented('##abswitch', labels, state.ab.onCuePort and 2 or 1,
+                            UI.segmentedMinW(labels) + 10, nil, { tip, tip })
+  if pick then AB.applyState(pick == 2) end
+  ImGui.SameLine(ctx, 0, 6)
+  if UI.iconButton('##abremove', 'close', 'Remove the A/B reference', H) then AB.remove() end
 end
 
 -- A production that has no version at all yet, as the last sync reported it.
@@ -10463,149 +10723,103 @@ end
 function UI.bound()
   local p = state.boundProduction
   if not p then return end  -- defensive: caller only reaches here once resolved
-  UI.section('Production')
+  -- Entwurf "kompakte Oberflaeche" (2026-12-07): no section heading, the card
+  -- says what it is. One header line: small cover, artist over title, the sync
+  -- symbol hard right. What the sync said goes into the symbol's tooltip; only
+  -- a sync in progress or a failure keeps a line of its own.
   local card = UI.cardBegin('bound_prod')
-    -- Before anything else on the card: it paints into the corner at the
-    -- current line without moving the cursor, so it has to run while the
-    -- cursor is still at the top of the card.
-    -- Cover in the corner, the numbers to its left. Both paint into the draw list
-    -- without moving the cursor, so the text below keeps flowing from the top.
+    -- The cover stays as big as it was and where it was, top right (the
+    -- founder, 2026-12-07). The column beside it carries artist, title, the
+    -- sync symbol and the track/version/upload row, so the space next to the
+    -- tile is used instead of standing empty.
+    local cx, cy = ImGui.GetCursorScreenPos(ctx)
+    local availW = ImGui.GetContentRegionAvail(ctx)
+    local tile   = K.ART_TILE
     local artW, artBottom = 0, nil
-    do
-      local cx, cy = ImGui.GetCursorScreenPos(ctx)
-      local availW = ImGui.GetContentRegionAvail(ctx)
-      local tile   = K.ART_TILE
-      if availW > tile * 3 then
-        Art.tile(ImGui.GetWindowDrawList(ctx), p.id, p.cover_tag,
-                 cx + availW - tile, cy, tile, true)
-        artW = tile + 12
-        artBottom = cy + tile
-      end
+    if availW > tile * 3 then
+      Art.tile(ImGui.GetWindowDrawList(ctx), p.id, p.cover_tag, cx + availW - tile, cy, tile, true)
+      artW = tile + 16
+      artBottom = cy + tile
     end
     local metricsW = UI.metricsCorner(artW) or 0
-    -- Artist small and dim above, title as the headline: the track is what the
-    -- eye should land on, not the label "Connected to:".
-    --
-    -- Wrapped short of the corner. Without this a long title runs straight under
-    -- the numbers -- it did before the cover was there, and the tile makes the
-    -- occupied strip wider, so it would happen sooner.
+    local colW = availW - artW
+    local syncW = K.BTN_H
     local wrapAt = nil
     if ImGui.PushTextWrapPos then
-      wrapAt = ImGui.GetCursorPosX(ctx) + ImGui.GetContentRegionAvail(ctx)
-               - artW - (metricsW > 0 and metricsW + 14 or 0)
+      wrapAt = ImGui.GetCursorPosX(ctx) + colW - syncW - 10 - (metricsW > 0 and metricsW + 14 or 0)
       ImGui.PushTextWrapPos(ctx, wrapAt)
     end
     ImGui.PushFont(ctx, FONT, K.FONT_SMALL)
     ImGui.PushStyleColor(ctx, ImGui.Col_Text(), CP_COLORS.textDim)
-    ImGui.Text(ctx, (p.artist_name or '-'):upper())
+    local who = (p.artist_name or '-'):upper()
+    if p.feat and p.feat ~= '' then who = who .. '  feat. ' .. p.feat end
+    ImGui.Text(ctx, who)
     ImGui.PopStyleColor(ctx)
     ImGui.PopFont(ctx)
     ImGui.PushFont(ctx, FONT_BOLD, K.FONT_LEAD)
     ImGui.Text(ctx, UI.songTitel(p))
     ImGui.PopFont(ctx)
     if wrapAt then ImGui.PopTextWrapPos(ctx) end
-    if p.feat and p.feat ~= '' then
-      ImGui.PushFont(ctx, FONT, K.FONT_SMALL)
-      ImGui.TextDisabled(ctx, 'feat. ' .. p.feat)
-      ImGui.PopFont(ctx)
-    end
-
-    ImGui.Dummy(ctx, 0, 9)
-    -- A queued sync counts as in progress here: it is one frame away and the
-    -- user has already pressed something.
-    if state.syncInProgress or state.syncRequested or Alb.syncing() then
-      ImGui.TextDisabled(ctx, state.syncStatus or 'Syncing...')
+    -- Sync: the symbol, and beside it when it last ran. A failure or a sync in
+    -- progress says so in words, the rest is in the tooltip.
+    ImGui.Dummy(ctx, 0, 4)
+    local busy = state.syncInProgress or state.syncRequested or Alb.syncing()
+    local st = state.syncStatus or ''
+    local failed = st:match('^Error') or st:match('^Could not')
+    if busy then
+      UI.spinner(syncW)
     else
-      -- Leave room for the "synced 5 min ago" note beside it rather than
-      -- insisting on 200 px and pushing the card past the window edge.
-      local syncAvail = ImGui.GetContentRegionAvail(ctx)
-      local syncTail  = state.lastSyncAt
-        and (10 + ImGui.CalcTextSize(ctx, UI.relTime(state.lastSyncAt))) or 0
-      -- The upload button shares this line when there is room for it. The card
-      -- had a whole row of its own for it with the cover sitting above an empty
-      -- half -- one row spent on one button, and the space beside it wasted.
-      -- Quiet since the comments come in by themselves (Net.pollTick): this is
-      -- "now", not the next step (the founder's review, 2026-11-24).
-      if UI.quietButton(UI.syncLabel() .. '##dosync',
-                        math.max(90, math.min(200, syncAvail - syncTail))) then UI.syncPress() end
-      if state.lastSyncAt then
-        ImGui.SameLine(ctx, 0, 10)
-        ImGui.PushFont(ctx, FONT, K.FONT_SMALL)
-        ImGui.TextDisabled(ctx, UI.relTime(state.lastSyncAt))
-        ImGui.PopFont(ctx)
-      end
+      local tip = UI.syncLabel()
+      if st ~= '' and not failed then tip = tip .. '\n' .. st end
+      if UI.iconButton('##dosync', 'sync', tip) then UI.syncPress() end
     end
-
-    if state.lastSyncResult and state.syncStatus and state.syncStatus ~= '' then
-      ImGui.Dummy(ctx, 0, 5)
+    local note = busy and (st ~= '' and st or 'Syncing...') or (failed and st)
+                 or (state.lastSyncAt and ('Synced ' .. UI.relTime(state.lastSyncAt)))
+    if note then
+      ImGui.SameLine(ctx, 0, 8)
+      local y = ImGui.GetCursorPosY(ctx)
       ImGui.PushFont(ctx, FONT, K.FONT_SMALL)
-      if ImGui.PushTextWrapPos then ImGui.PushTextWrapPos(ctx, 0) end
-      ImGui.TextDisabled(ctx, state.syncStatus)
-      if ImGui.PopTextWrapPos then ImGui.PopTextWrapPos(ctx) end
+      ImGui.SetCursorPosY(ctx, y + (K.BTN_H - UI.lineH()) / 2)
+      ImGui.PushStyleColor(ctx, ImGui.Col_Text(), failed and CP_COLORS.danger or CP_COLORS.textDim)
+      ImGui.Text(ctx, UI.ellipsisEnd(note, math.max(40, colW - syncW - 10)))
+      ImGui.PopStyleColor(ctx)
       ImGui.PopFont(ctx)
     end
-    -- The way to a new version, from the place the producer is already in when
-    -- he has finished working the feedback off. One entry, not two: both ways
-    -- of getting a file up there answer the same three questions, and a second
-    -- door would be a second place to ask them.
-    --
-    -- A line of its own only when it did not fit beside Sync. Two buttons that
-    -- insist on a width are how a narrow docker starts scrolling sideways, so
-    -- the pairing above is measured rather than assumed.
-
-    -- The cover paints into the corner without moving the cursor, so nothing
-    -- reserves its height. Since it is taller than the artist + title + button
-    -- column beside it, the hairline below would otherwise cut straight through
-    -- the picture. Push the cursor down to the bottom edge of the tile first.
-    if artBottom then
-      local _, curY = ImGui.GetCursorScreenPos(ctx)
-      if type(curY) == 'number' and curY < artBottom then
-        ImGui.Dummy(ctx, 0, artBottom - curY)
-      end
-    end
-    -- ── Waveform + A/B, inside the same card ──────────────────────────────
-    -- One card, not three stacked boxes: the title, the waveform and the A/B
-    -- switch are all about the same track, and a border between them said
-    -- otherwise. A hairline does the separating instead, which groups without
-    -- boxing.
-    ImGui.Dummy(ctx, 0, 11)
-    -- Above the rule, with the title and the sync button: which version is open
-    -- is a fact about the production, and the rule separates that from the
-    -- player below it.
-    -- The way to a new version, beside the kind switcher. That line is the
-    -- first one below the cover -- the cursor has already been pushed past its
-    -- bottom edge above -- so the right-hand half of the card is genuinely
-    -- free there, which it is not on the sync row further up.
-    local upW = ImGui.CalcTextSize(ctx, K.UPLOAD_BTN) + 30
+    -- Track, versions and the way to a new one, in the column beside the
+    -- cover while it is that tall; the row is told how wide it may be.
+    ImGui.Dummy(ctx, 0, 6)
+    local upLabel = K.UPLOAD_BTN_SHORT
+    local upW = ImGui.CalcTextSize(ctx, upLabel) + 26
+    local _, rowTop = ImGui.GetCursorScreenPos(ctx)
+    UI.rowMaxW = (artBottom and rowTop and rowTop < artBottom) and colW or nil
     state.uploadBtnPaired = UI.versionRow(function()
-      if ImGui.Button(ctx, K.UPLOAD_BTN .. '##goupload', upW, K.SEG_H) then
+      if ImGui.Button(ctx, upLabel .. '##goupload', upW, K.SEG_H) then
         UI.uploadOpen()
+      end
+      if ImGui.IsItemHovered(ctx) == true and ImGui.SetTooltip then
+        ImGui.SetTooltip(ctx, 'Render this project, or pick a file, and send it to CuePort as the next version.')
       end
     end, upW)
-    -- A line of its own when there was no room beside the switcher, or no
-    -- switcher at all -- a production with nothing uploaded yet draws none, and
-    -- that is precisely the one a first render goes to. AFTER the row, not
-    -- before it: asked earlier this would read the previous frame's answer and
-    -- both would draw.
+    UI.rowMaxW = nil
     if not state.uploadBtnPaired then
       if ImGui.Button(ctx, K.UPLOAD_BTN .. '##goupload2',
-                      math.max(150, math.min(220, ImGui.GetContentRegionAvail(ctx))), K.BTN_H) then
+                      math.max(150, math.min(220, colW)), K.BTN_H) then
         UI.uploadOpen()
       end
-      ImGui.Dummy(ctx, 0, 7)
     end
-    do
-      local rx, ry = ImGui.GetCursorScreenPos(ctx)
-      local rw     = ImGui.GetContentRegionAvail(ctx)
-      if rw and rw > 0 then
-        ImGui.DrawList_AddLine(ImGui.GetWindowDrawList(ctx),
-          rx, ry, rx + rw, ry, CP_COLORS.rowSep, 1)
-      end
+    if artBottom then
+      local _, curY = ImGui.GetCursorScreenPos(ctx)
+      if type(curY) == 'number' and curY < artBottom then ImGui.Dummy(ctx, 0, artBottom - curY) end
     end
-    ImGui.Dummy(ctx, 0, 11)
+    ImGui.Dummy(ctx, 0, 10)
     UI.waveform()
-    UI.abCompare()
   UI.cardEnd(card)
+
+  -- The version start used to have a card here while it was unknown; since
+  -- 2026-12-07 it is "Set start" in the transport row (UI.startChip). Every
+  -- comment marker and the A/B reference are placed from the open version's
+  -- start (Markers.origin); renders from here bring it along, a version from
+  -- the browser gets it there, once. Not in an album: the region is the start.
 
   -- The comment list, when Settings put it here rather than beside the player.
   -- Its own heading is inside the well, so only the gap a section would leave.
@@ -10620,112 +10834,6 @@ function UI.bound()
     state.cmtBelowHNow = math.max(0, (y1 or 0) - (y0 or 0)) + 8
   end
 
-  -- ── Where this version starts ──────────────────────────────────────────
-  -- Every comment marker and the A/B reference are placed from the open
-  -- version's start in the project (Markers.origin). Renders from here bring it
-  -- along; for a version uploaded in the browser it is set here, once.
-  -- Not in an album project: there the song's region is where it starts.
-  if Alb.active() then return end
-  if UI.ohneVersion() then return end
-  UI.section('Where this version starts')
-  card = UI.cardBegin('bound_align')
-    local isSet = UI.renderStartSet()
-    local HELP_ALIGN =
-      'Where the open version begins in this project. Comment markers and the ' ..
-      'A/B reference are placed from there. A render uploaded from CuePort Sync ' ..
-      'brings it along. For a version uploaded in the browser, put the edit ' ..
-      'cursor where its audio begins and press "Set to edit cursor". A known ' ..
-      'start can only be cleared here, not moved by accident; to change it, ' ..
-      'press Clear first.'
-    if isSet then
-      HELP_ALIGN = HELP_ALIGN .. string.format(
-        '\n\nThis version begins %s into the project timeline.',
-        formatTimestamp(Markers.versionStart()))
-    else
-      HELP_ALIGN = HELP_ALIGN ..
-        '\n\nNot known for this version, so its comments are placed from 0:00 on your ruler.'
-    end
-
-    -- Widths come from the space there is, never from a fixed number: a fixed
-    -- 240 plus "Clear" ran past the edge on a narrow window, and anything wider
-    -- than its window can be dragged sideways.
-    local availA = ImGui.GetContentRegionAvail(ctx)
-    local clearW = ImGui.CalcTextSize(ctx, 'Clear') + 22
-    -- Label, its "?", and the check when there is one -- all three, or the row
-    -- claims more room for the buttons than it has and the pair runs past the
-    -- card edge on a narrow window.
-    local labelW = ImGui.CalcTextSize(ctx, 'Version start') + 6 + 15 + (isSet and (6 + 13) or 0)
-    -- Never narrower than its own name: with a floor of 80 the button read "Set to
-  -- edit curs" in a window docked at the side (seen in Reaper at ~340 px). The
-  -- row below goes onto two lines when this no longer fits beside the label.
-  local btnNeed = ImGui.CalcTextSize(ctx, 'Set to edit cursor') + 22
-  local btnW   = math.max(btnNeed, math.min(240, availA - clearW - 8 - labelW - 12))
-    -- A known start was measured when the version was rendered here, and is
-    -- more exact than any click. "Set to edit cursor" sits where "Set render
-    -- start" used to, looks the same, and replaced it without asking: from the
-    -- founder's own test on 2026-11-04, one press with the cursor at the start
-    -- of the timeline put a correctly placed version 0.94 s off. So with a known
-    -- start the row shows where it is on the ruler and offers only Clear;
-    -- changing it is two deliberate steps (Clear, then Set). Still possible,
-    -- because a measured start can go stale: time inserted at the front moves
-    -- the music, not the number.
-    local atText = isSet and UI.rulerTime(Markers.versionStart()) or nil
-    local atW = atText and ImGui.CalcTextSize(ctx, atText) or 0
-    local ctlW = isSet and (atW + 8 + clearW) or (btnW + 8 + clearW)
-    local oneLine = (labelW + 12 + ctlW) <= availA
-
-    local function startButtons()
-      if isSet then
-        -- Centred on the button beside it, the way UI.row centres its own text.
-        local x, y = ImGui.GetCursorPos(ctx)
-        ImGui.SetCursorPos(ctx, x, y + (K.BTN_H - ImGui.GetTextLineHeight(ctx)) / 2)
-        ImGui.Text(ctx, atText)
-        ImGui.SameLine(ctx, 0, 8)
-        ImGui.SetCursorPosY(ctx, y)
-      end
-      local go = (not isSet) and ImGui.Button(ctx, 'Set to edit cursor', btnW, K.BTN_H)
-      if not isSet then ImGui.SameLine(ctx, 0, 8) end
-      if go then
-        local pos = r.GetCursorPosition()
-        local ok, err = Markers.saveStart(pos)
-        if ok then
-          state.errorMsg = nil
-          Markers.setVersionStart(pos)
-          for _, v in ipairs(state.versions or {}) do
-            if v.id == state.versionId then v.daw_start = pos end
-          end
-          Markers.followOffset()
-        else
-          state.errorMsg = 'Could not set the version start: ' .. tostring(err)
-        end
-      end
-      -- Same kind of button and the same height as its neighbour, so the pair
-      -- reads as one control group.
-      if ImGui.Button(ctx, 'Clear', clearW, K.BTN_H) then
-        local ok, err = Markers.saveStart(nil)
-        if ok then
-          state.errorMsg = nil
-          Markers.setVersionStart(nil)
-          for _, v in ipairs(state.versions or {}) do
-            if v.id == state.versionId then v.daw_start = nil end
-          end
-          Markers.followOffset()
-        else
-          state.errorMsg = 'Could not clear the version start: ' .. tostring(err)
-        end
-      end
-    end
-
-    local mark = isSet and function() UI.tick() end or nil
-    if oneLine then
-      UI.row('Version start', HELP_ALIGN, ctlW, startButtons, mark, K.BTN_H)
-    else
-      UI.row('Version start', HELP_ALIGN, 0, nil, mark)
-      ImGui.Dummy(ctx, 0, 6)
-      startButtons()
-    end
-
-  UI.cardEnd(card)
   -- Switching production is in the menu now ("Change production"), which keeps
   -- this screen to the production itself.
 end
@@ -10738,8 +10846,14 @@ end
 -- three questions (which kind, notify or not, keep the bounce or not). Two
 -- entries would be two places asking the same thing.
 K.UPLOAD_BTN = 'Upload new version'
-K.UP_SRC_LABELS = { 'Master mix', 'Via master', 'Stems' }
-K.UP_SRC_KEYS   = { 'master', 'viamaster', 'stems' }
+K.UPLOAD_BTN_SHORT = 'Upload'
+-- Entwurf (2026-12-07): two choices instead of three. "Stems" is gone from
+-- the page: with more than one track selected it writes several files and the
+-- upload stops (Rnd.run), with one it is that track without the master chain.
+-- "Selected tracks" is REAPER's "selected tracks via master", e.g. for an
+-- instrumental: everything but the vocals, through the master chain.
+K.UP_SRC_LABELS = { 'Full mix', 'Selected tracks' }
+K.UP_SRC_KEYS   = { 'master', 'viamaster' }
 
 -- ── a note for the version, asked before it goes up ──────────────────────
 --
@@ -11695,7 +11809,12 @@ function UI.uploadWaveH()
   --     vertical scrollbar does not change a height. Rounded to steps of 8 so a
   --     pixel of wobble cannot re-key. Within one key the strip is measured
   --     exactly once and then never reads anything the page produced again.
-  local key = math.floor(avail / 8)
+  --     Since 2026-12-07 the page shows a line only when it says something, and
+  --     the card with the file (and this strip) only once there is a file: the
+  --     page is a different page in each of those shapes. The shape is part of
+  --     the key (state.upShape, built while the page is drawn, before this), or
+  --     a measurement taken in one shape would size the strip for another.
+  local key = math.floor(avail / 8) .. ':' .. tostring(state.upShape or '')
   if state.upFixedKey ~= key then
     state.upFixedKey, state.upFixedH = key, nil
     state.upWaveH = K.UP_WAVE_H
@@ -11845,25 +11964,59 @@ function UI.upload()
   end
 
   local pageY0 = ImGui.GetCursorPosY(ctx)
+  local busy = Up.busy() or u.pending
+  local sent = UI.uploadSent()
+  -- Which optional lines and cards this frame has (UI.uploadWaveH keys on it).
+  state.upShape = ''
+  local has  = UI.uploadHasFile()
 
-  -- Nothing on this page appears or disappears. Every line that depends on a
-  -- setting sits in a slot of a fixed number of lines, and every explanation is
-  -- behind a "?" like everywhere else in this script. The first version had
-  -- paragraphs that came and went with the toggles, and each of them shoved
-  -- everything below it down the moment you pressed something.
-  -- Which production and which kind this becomes.
-  local function blockTarget(rowKey)
-  UI.section('New version')
-  UI.cardGrid('up_target', rowKey, function()
-    -- Two lines, always, whatever the title is and however wide the card is.
-    -- A wrapping Text here would be one line at one width and two at another --
-    -- and the width of this card is not independent of the page: too tall a
-    -- page grows a scrollbar in the body, which takes the width down. Any
-    -- height on this page that reacts to width is the same trap the waveform
-    -- fell into, one card further along.
-    UI.leadLines(2, UI.uploadTargetLine())
-    ImGui.Dummy(ctx, 0, 8)
+  -- Entwurf "kompakte Oberflaeche" (2026-12-07): one column, no section
+  -- headings, the target said ONCE (it stood in three places), one main
+  -- button, the explanations behind "?" and tooltips. The preview of the file
+  -- appears only once there is a file.
 
+  -- Two ways to make a version, two tabs (the founder, 2026-12-07: the
+  -- region render under the normal one was confusing). "Single render" is the
+  -- render of the project or the time selection; "Region render" renders regions
+  -- into tracks and mixes. The tab only shows while the project has regions.
+  local rgnRows = UI.rgnRows(p)
+  local hasRegions = (rgnRows and #rgnRows > 0) or state.mixJob ~= nil
+  if not hasRegions then state.upTab = 'song' end
+  if state.mixJob ~= nil then state.upTab = 'regions' end
+  local onRegions = hasRegions and state.upTab == 'regions'
+
+  -- Heading: back symbol, then "Title -> Track vN" (or "-> regions").
+  do
+    if busy and ImGui.BeginDisabled then ImGui.BeginDisabled(ctx, true) end
+    if UI.iconButton('##upleave', 'back', 'Back to the production') and not busy then
+      UI.uploadLeave(up)
+    end
+    if busy and ImGui.EndDisabled then ImGui.EndDisabled(ctx) end
+    ImGui.SameLine(ctx, 0, 10)
+    local y = ImGui.GetCursorPosY(ctx)
+    ImGui.PushFont(ctx, FONT_BOLD, K.FONT_LEAD)
+    ImGui.SetCursorPosY(ctx, y + (K.BTN_H - UI.lineH()) / 2)
+    local tail = onRegions and '  \u{2192}  one version per region'
+      or ('  \u{2192}  ' .. (sent and (u.sentVersion or UI.uploadTargetVersion()) or UI.uploadTargetVersion()))
+    local roomT = ImGui.GetContentRegionAvail(ctx) - (ImGui.CalcTextSize(ctx, tail) or 0)
+    ImGui.Text(ctx, UI.ellipsisMid(UI.songTitel(p), math.max(roomT, 40)) .. tail)
+    ImGui.PopFont(ctx)
+    ImGui.Dummy(ctx, 0, 6)
+  end
+  if hasRegions then
+    local t = UI.tabs('##uptab', { 'Single render', 'Region render' }, onRegions and 2 or 1)
+    if t and not (busy or UI.mixBusy()) then state.upTab = (t == 2) and 'regions' or 'song' end
+    onRegions = state.upTab == 'regions'
+  end
+  if onRegions then
+    UI.mixRegionsCard(true)
+    local endY = ImGui.GetCursorPosY(ctx)
+    if pageY0 and endY and endY > pageY0 then state.upPageH = endY - pageY0 end
+    return
+  end
+
+  -- Settings: track, bounds, source, and the two switches.
+  local card = UI.cardBegin('up_settings')
     local tt = UI.uploadType()
     local kinds = UI.uploadKinds()
     local labels, active = {}, 1
@@ -11871,279 +12024,133 @@ function UI.upload()
       labels[i] = UI.versionTypeLabel(k)
       if k == tt then active = i end
     end
-    -- Both pressable, unlike the player's: a kind with nothing in it yet is
-    -- exactly the kind a first upload goes to.
-    --
-    -- The "?" sits at the end of this row, so the switcher asks for the width
-    -- that is left over rather than for all of it.
-    local helpGap, helpD = 8, 15
-    local segTop = ImGui.GetCursorPosY(ctx)
-    local segRoom = ImGui.GetContentRegionAvail(ctx) - helpGap - helpD
-    local pick, segH
-    if UI.segmentedMinW(labels) <= segRoom then
-      local p1, _, _, h4 = UI.segmented('##upkind', labels, active, math.min(360, segRoom))
-      pick, segH = p1, h4
-    else
-      -- The studio's own run can hold five tracks, and in half a page a switch
-      -- of five cut every label short (seen in REAPER, 2026-11-16). Pills that
-      -- wrap read whole at any width; the active one is filled like the
-      -- switch's, and the "?" follows the last of them.
-      ImGui.PushFont(ctx, FONT, K.FONT_SMALL)
-      local used, first = 0, true
-      for i, l in ipairs(labels) do
-        local w = math.max(34, ImGui.CalcTextSize(ctx, l) + 20)
-        if first then
-          used, first = w, false
-        elseif used + 6 + w <= segRoom then
-          ImGui.SameLine(ctx, 0, 6)
-          used = used + 6 + w
-        else
-          used = w
-        end
-        segTop = ImGui.GetCursorPosY(ctx)   -- the "?" sits on the last pill's line
-        if UI.pill('##upkind_' .. kinds[i], l, i == active, w) then pick = i end
-      end
-      ImGui.PopFont(ctx)
-      segH = 22
-    end
-    if pick and kinds[pick] then u.trackType = kinds[pick] end
-    ImGui.SameLine(ctx, 0, helpGap)
-    -- Centred against the switcher instead of sitting at the top of the line:
-    -- the ring is one text line tall and the switcher is 28, and ImGui aligns
-    -- items of different heights by their tops.
-    local helpLift = math.max(0, math.floor(((segH or 28) - UI.lineH()) / 2 + 0.5))
-    if helpLift > 0 then ImGui.SetCursorPosY(ctx, segTop + helpLift) end
-    -- What used to be a standing line under this row. It is a rule of the
-    -- product, not a state of this page: it is true before you press anything
-    -- and still true afterwards, so it belongs behind a "?" like every other
-    -- explanation here rather than costing a line every time the page is open.
-    UI.help('##upkindwhat', 'Every upload is a new version. Nothing is replaced, ' ..
-            'and no comment is carried over -- the same as uploading in the browser.')
-    ImGui.Dummy(ctx, 0, 6)
-
-    -- One line, always. Whether it is filled changes; how much room it takes
-    -- does not.
-    local cur = UI.activeVersion()
-    local note = nil
-    if cur and cur.track_type and cur.track_type ~= tt then
-      note = 'You are listening to ' .. UI.versionTypeLabel(cur.track_type) ..
-             ', this goes to ' .. UI.versionTypeLabel(tt) .. '.'
-    end
-    -- Nothing here about which worker the upload takes. It was one line in this
-    -- slot and it is out on the user's decision: the route is a fact about our
-    -- deployment, not about his render, and the page is about his render. Where
-    -- it still is said: the sync line marks every answer that did not come from
-    -- production, and the About screen names it under what leaves this machine.
-    -- The routing itself is untouched.
-    UI.slot(1, { note })
-  end)
-  end
-
-  -- How the file is made.
-  local function blockRender(rowKey)
-  UI.section('Render')
-  UI.cardGrid('up_render', rowKey, function()
-    -- Never narrower than its own labels: UI.row compares this with the room
-    -- beside the label, and a width the switch cannot keep sent it into that
-    -- room anyway, cut ("Whole proje | Time selecti" in a docked window).
-    local segW = math.max(160, math.min(300, ImGui.GetContentRegionAvail(ctx) - 130),
+    local segW = math.max(160, math.min(320, ImGui.GetContentRegionAvail(ctx) - 130),
                           UI.segmentedMinW({ 'Whole project', 'Time selection' }),
                           UI.segmentedMinW(K.UP_SRC_LABELS))
-
-    UI.row('Bounds', 'Whole project starts at the very start of the timeline, ' ..
-           'or at a marker named =START. ' ..
-           'Time selection renders only ' ..
-           'what is selected in the timeline. Nothing else about your render ' ..
-           'settings is changed, and all of them are put back afterwards.',
-           segW, function()
-      local b = UI.segmented('##upbounds', { 'Whole project', 'Time selection' },
-                             u.bounds == 'timesel' and 2 or 1, segW, nil,
-                             { K.TIP_START_MARKER })
-      if b == 1 then u.bounds = 'project' elseif b == 2 then u.bounds = 'timesel' end
-    end, nil, 28)
-
-    -- Two lines, always, and WRAPPED. Measured rather than asked: a dialog that
-    -- comes up every time gets clicked away, and start == end is Reaper for
-    -- "nothing selected" -- such a render writes no file at all. It used to be
-    -- one clipped line, which cut this sentence off before the part that says
-    -- what happens.
-    local selStart, selLen = Rnd.timeSelection()
-    local selLine
-    if u.bounds ~= 'timesel' then
-      local ps = Rnd.projectStart()
-      selLine = ps > 0
-        and ('Whole project, from the =START marker at %s.'):format(formatTimestamp(ps))
-        or 'Whole project, from the timeline start.'
-    elseif not selStart then
-      selLine = 'Nothing is selected in the timeline. This would write no file.'
-    else
-      selLine = ('Selected: %s to %s  (%s)'):format(
-        formatTimestamp(selStart), formatTimestamp(selStart + selLen),
-        formatTimestamp(selLen))
-    end
-    UI.slotWrap(2, selLine, u.bounds == 'timesel' and not selStart)
-
+    UI.renderSourceRow(u, segW)
     UI.rowSep()
-    UI.row('Source', 'Master mix is the whole mix. Via master sends the selected ' ..
-           'tracks through the master chain. Stems writes the selected tracks on ' ..
-           'their own, which is more than one file -- an upload takes one.',
-           segW, function()
-      local activeSrc = 1
-      for i, k in ipairs(K.UP_SRC_KEYS) do if k == u.source then activeSrc = i end end
-      local sPick = UI.segmented('##upsrc', K.UP_SRC_LABELS, activeSrc, segW)
-      if sPick and K.UP_SRC_KEYS[sPick] then u.source = K.UP_SRC_KEYS[sPick] end
+    UI.row('Length', 'Whole project starts at the very start of the timeline, or at a ' ..
+           'marker named =START. Time selection renders only what is selected. Your ' ..
+           'render settings are put back afterwards.', segW, function()
+      local bsel = UI.segmented('##upbounds', { 'Whole project', 'Time selection' },
+                                u.bounds == 'timesel' and 2 or 1, segW, nil,
+                                { K.TIP_START_MARKER })
+      if bsel == 1 then u.bounds = 'project' elseif bsel == 2 then u.bounds = 'timesel' end
     end, nil, 28)
-
-    ImGui.Dummy(ctx, 0, 6)
-    UI.slotWrap(2, 'FLAC 24 bit \u{00b7} stereo \u{00b7} project rate \u{00b7} your own ' ..
-                   'settings are put back afterwards')
-  end)
-  end
-
-  -- What goes out. Full width, at the foot of the page, and ALWAYS there --
-  -- a waveform in a half-width column is one nobody can read, and a card that
-  -- appears only once something has been rendered makes the page jump at the
-  -- moment the producer is looking somewhere else.
-  --
-  -- Three states, one height. Empty it says what to do; with a file it shows
-  -- the file; after the upload it keeps showing the file and says so. The last
-  -- one matters: the render is the only proof of what was actually sent, and
-  -- clearing it away the second it lands takes that with it.
-  local function blockResult()
-    UI.section('What goes out')
-    UI.cardGrid('up_result', nil, function()
-      local has = UI.uploadHasFile()
-      local sent = UI.uploadSent()
-
-      -- One line, so the card keeps its height; a long title gives way and the
-      -- arrow and the version stay whole (on the preview worker, docked at
-      -- ~330 px, "Mix & Master v2" was cut to "Mix & Master v" at the edge).
-      -- Cut in the middle: the end of a title is what tells a remix from its
-      -- original ("Abendl...Ost Remix)"), so it is the part that stays.
-      ImGui.PushFont(ctx, FONT_BOLD, K.FONT_LEAD)
-      local tail = '  \u{2192}  ' .. (sent and (u.sentVersion or UI.uploadTargetVersion())
-                                         or UI.uploadTargetVersion())
-      local roomT = ImGui.GetContentRegionAvail(ctx) - (ImGui.CalcTextSize(ctx, tail) or 0)
-      ImGui.Text(ctx, UI.ellipsisMid(UI.songTitel(p), math.max(roomT, 40)) .. tail)
-      ImGui.PopFont(ctx)
-      UI.slot(1, { has and UI.fileFacts() or nil })
-      ImGui.Dummy(ctx, 0, 6)
-
-      -- The stamp sits above the waveform, in its own line, so the strip below
-      -- it is the same strip it was a moment ago rather than a redrawn one.
-      UI.slot(1, { sent and ('UPLOADED' ..
-                   (u.sentNotified and '  \u{00b7}  the artist has been told'
-                                    or '  \u{00b7}  the artist was not told')) or nil },
-              sent)
-
-      local waveH = UI.uploadWaveH()
-      if has then
-        UI.filePeaks(waveH)
+    -- Only when it says something: a selection, a missing one, or =START.
+    local selStart, selLen = Rnd.timeSelection()
+    local selLine, selWarn
+    if u.bounds == 'timesel' then
+      if not selStart then
+        selLine, selWarn = 'Nothing is selected in the timeline.', true
       else
-        -- Exactly the same cost as the waveform: ONE Dummy of the same height,
-        -- with the line painted into it rather than laid out. Built out of
-        -- layout items it came to a few pixels more -- the spacing between
-        -- them -- so the page was a different height with a file than without
-        -- one, and the height worked out for the one state was wrong for the
-        -- other.
-        UI.hintIn(waveH, 'Render your mix, or choose a file. It appears here ' ..
-                         'before anything is sent.')
+        selLine = ('%s to %s  (%s)'):format(formatTimestamp(selStart),
+          formatTimestamp(selStart + selLen), formatTimestamp(selLen))
       end
-
-      ImGui.Dummy(ctx, 0, 6)
-      UI.slot(1, { has and UI.ellipsisMid(u.file, ImGui.GetContentRegionAvail(ctx)) or nil })
-      -- The warnings from Rnd.check. They are not stops -- the file is fine to
-      -- send, it just may not be what he meant -- so they sit here, where he is
-      -- looking anyway, rather than in a dialog he would click away.
-      UI.slot(1, { has and (u.warnings and u.warnings[1]) or nil }, true)
-    end)
-  end
-
-  -- What happens once it is up.
-  local function blockAfter(rowKey)
-  UI.section('When it is done')
-  UI.cardGrid('up_after', rowKey, function()
-    UI.row('Tell the artist', 'CuePort sends no mail for a new version by itself ' ..
-           '-- in the browser the producer is already there to say so. From here, ' ..
-           'nothing reaches the artist unless this is on.', 32, function()
+    elseif Rnd.projectStart() > 0 then
+      selLine = ('From the =START marker at %s.'):format(formatTimestamp(Rnd.projectStart()))
+    end
+    if selLine then
+      state.upShape = state.upShape .. 's'
+      ImGui.PushFont(ctx, FONT, K.FONT_SMALL)
+      ImGui.PushStyleColor(ctx, ImGui.Col_Text(), selWarn and CP_COLORS.danger or CP_COLORS.textDim)
+      if ImGui.PushTextWrapPos then ImGui.PushTextWrapPos(ctx, 0) end
+      ImGui.Text(ctx, selLine)
+      if ImGui.PopTextWrapPos then ImGui.PopTextWrapPos(ctx) end
+      ImGui.PopStyleColor(ctx)
+      ImGui.PopFont(ctx)
+    end
+    if #kinds > 1 then
+      UI.rowSep()
+      local kindW = math.max(segW, math.min(UI.segmentedMinW(labels) + 8, ImGui.GetContentRegionAvail(ctx) - 90))
+      if UI.segmentedMinW(labels) <= kindW then
+        UI.row('Upload as', 'Where it goes in CuePort. Every upload is a new version. Nothing is replaced, and no comment ' ..
+               'is carried over -- the same as uploading in the browser.', kindW, function()
+          local pick = UI.segmented('##upkind', labels, active, kindW)
+          if pick and kinds[pick] then u.trackType = kinds[pick] end
+        end, nil, 28)
+      else
+        -- Too many tracks for the switch (a docker at the side): a dropdown,
+        -- like the track choice on the production page.
+        local widest = 0
+        for _, l in ipairs(labels) do
+          local tw = ImGui.CalcTextSize(ctx, l)
+          if tw > widest then widest = tw end
+        end
+        local cw = math.min(ImGui.GetContentRegionAvail(ctx) - 110, widest + 44)
+        UI.row('Upload as', 'Where it goes in CuePort. Every upload is a new version. Nothing is replaced.',
+               cw, function()
+          ImGui.SetNextItemWidth(ctx, cw)
+          local fp = ImGui.StyleVar_FramePadding and ImGui.StyleVar_FramePadding()
+          if fp then ImGui.PushStyleVar(ctx, fp, 10, (K.SEG_H - UI.lineH()) / 2) end
+          if ImGui.BeginCombo(ctx, '##upkindcombo', labels[active]) then
+            for i, l in ipairs(labels) do
+              if ImGui.Selectable(ctx, l .. '##k' .. i, i == active) then u.trackType = kinds[i] end
+            end
+            ImGui.EndCombo(ctx)
+          end
+          if fp then ImGui.PopStyleVar(ctx, 1) end
+        end, nil, 28)
+      end
+      local cur = UI.activeVersion()
+      if cur and cur.track_type and cur.track_type ~= tt then
+        state.upShape = state.upShape .. 'k'
+        ImGui.PushFont(ctx, FONT, K.FONT_SMALL)
+        UI.textDim('You are listening to ' .. UI.versionTypeLabel(cur.track_type) ..
+                   ', this goes to ' .. UI.versionTypeLabel(tt) .. '.')
+        ImGui.PopFont(ctx)
+      end
+    end
+    UI.rowSep()
+    UI.row('Tell the artist', 'One mail to the artist about the new version. Off: nothing ' ..
+           'reaches the artist.', 32, function()
       local hit, on = UI.toggle('##upnotify', u.notify)
       if hit then u.notify = on end
     end, nil, K.TOGGLE_H)
     UI.rowSep()
-    UI.row('Keep the render', 'The file stays in your project folder. The A/B ' ..
-           'cleanup does not touch it.', 32, function()
+    UI.row('Keep the render', 'The file stays in your project folder.', 32, function()
       local hit, on = UI.toggle('##upkeep', u.keepRender)
       if hit then u.keepRender = on end
     end, nil, K.TOGGLE_H)
+  UI.cardEnd(card)
+  ImGui.Dummy(ctx, 0, 8)
 
-    -- (Until v1.38 a third row here, "Move 0:00 to the render start", shifted
-    -- the producer's ruler after every render. The start of each version now
-    -- goes up with it and the ruler is left alone -- Markers.origin.)
-  end)
-  end
-
-  -- The act. One button that does the next thing, and two quiet ones beside
-  -- it for the other ways of making a file. (Until 2026-11-24 the big button
-  -- only sent, so a first version took Render, look, Upload -- and after it
-  -- had gone up the big button stood there as "Upload as v2", lit, reading as
-  -- the next step. The founder's call after the final test: one press renders
-  -- and sends, the way the album already does, and once it is up the big
-  -- button is the way back.)
-  --
-  --   nothing in hand       Render & upload as Mix & Master v2
-  --   a file, not sent      Upload as Mix & Master v2   (made by "Render" or chosen)
-  --   this file went up     Back to the production
-  --   paused upload         Try again
-  local function blockSend(rowKey)
-  UI.section('Send it')
-  UI.cardGrid('up_go', rowKey, function()
-    local sentNow = UI.uploadSent() and not Up.busy() and not u.pending
-    -- Two lines about what pressing would do, or what the last press did.
-    local line
-    if up and Up.canResume() then
-      line = 'Paused: ' .. tostring(up.error)
-    elseif up and up.phase == 'error' then
-      line = 'Stopped: ' .. tostring(up.error)
-    elseif Up.busy() or u.pending then
-      -- While the veil is up it carries the progress line and the way out. Two
-      -- copies of the same sentence on one screen is not a busy state, it is a
-      -- bug -- so the card holds its height and says nothing.
-      line = (not UI.busy()) and ((Up.busy() and Up.progressLine()) or u.status) or nil
-    elseif sentNow then
-      line = UI.uploadSentLine()
-    elseif UI.uploadHasFile() then
-      -- u.status here is only ever the one-press path stopping at a warning.
-      line = u.status or ('Nothing is replaced. This becomes ' .. UI.uploadTargetVersion() ..
-             (u.notify and ', and the artist gets a mail.' or '. The artist is not told.'))
-    else
-      line = u.fileError or u.status or
-             ('Renders this project and sends it as ' .. UI.uploadTargetVersion() ..
-              (u.notify and ', and the artist gets a mail.' or '. The artist is not told.'))
+  -- The act: one main button, the two other ways quiet beside it. A line
+  -- above it only when there is something to say (paused, stopped, busy, sent).
+  card = UI.cardBegin('up_go')
+    local sentNow = sent and not Up.busy() and not u.pending
+    local line, warn
+    if up and Up.canResume() then line, warn = 'Paused: ' .. tostring(up.error), true
+    elseif up and up.phase == 'error' then line, warn = 'Stopped: ' .. tostring(up.error), true
+    elseif busy then line = (not UI.busy()) and ((Up.busy() and Up.progressLine()) or u.status) or nil
+    elseif sentNow then line = UI.uploadSentLine()
+    else line = u.fileError or u.status; warn = line ~= nil end
+    if line then
+      state.upShape = state.upShape .. 'l'
+      ImGui.PushFont(ctx, FONT, K.FONT_SMALL)
+      ImGui.PushStyleColor(ctx, ImGui.Col_Text(), warn and CP_COLORS.danger or CP_COLORS.textDim)
+      if ImGui.PushTextWrapPos then ImGui.PushTextWrapPos(ctx, 0) end
+      ImGui.Text(ctx, line)
+      if ImGui.PopTextWrapPos then ImGui.PopTextWrapPos(ctx) end
+      ImGui.PopStyleColor(ctx)
+      ImGui.PopFont(ctx)
+      ImGui.Dummy(ctx, 0, 4)
     end
-    UI.slotWrap(2, line, true)
-    if line or not UI.slotsCompact then ImGui.Dummy(ctx, 0, 8) end
-
     local availB = ImGui.GetContentRegionAvail(ctx)
-    local busy = Up.busy() or u.pending
-    -- A paused upload offers to carry on, under the same button: it is the
-    -- same act, finished, and it does not start over.
+    local sideW = ImGui.CalcTextSize(ctx, 'Choose a file...') + 24
+    local sideBySide = availB >= 2 * sideW + 10 + 200
+    local mainW = sideBySide and (availB - 2 * (sideW + 8)) or availB
     local resume = Up.canResume()
     local what = UI.uploadPrimary()
     if resume then
-      if UI.primaryButton('Try again##upsend', availB) then Up.resume() end
+      if UI.primaryButton('Try again##upsend', mainW, K.SEG_H) then Up.resume() end
     elseif what == 'back' then
-      -- The upload is done, and this is where the eye is. The button at the
-      -- foot of the page was under the edge of a docked window (r21c).
-      if UI.primaryButton('Back to the production##upback', availB) then
-        UI.uploadLeave(up)
-      end
+      if UI.primaryButton('Back to the production##upback', mainW, K.SEG_H) then UI.uploadLeave(up) end
     else
       local canSend = (what == 'send') and UI.uploadReady() or (what == 'go' and not busy)
       if not canSend and ImGui.BeginDisabled then ImGui.BeginDisabled(ctx, true) end
-      local label = (what == 'send')
-        and ('Upload as ' .. UI.uploadTargetVersion() .. '##upsend')
-        or  ('Render & upload as ' .. UI.uploadTargetVersion() .. '##upgo')
-      if UI.primaryButton(label, availB) and canSend then
+      local label = (what == 'send') and 'Upload##upsend' or 'Render & upload##upgo'
+      if UI.primaryButton(label, mainW, K.SEG_H) and canSend then
         local mode = (what == 'send') and 'send' or 'go'
         if u.notify and UI.notizMoeglich() then
           UI.notizFragen('version', function(n) u.notiz = n; UI.uploadStart(mode) end,
@@ -12154,104 +12161,38 @@ function UI.upload()
       end
       if not canSend and ImGui.EndDisabled then ImGui.EndDisabled(ctx) end
     end
+    if sideBySide then ImGui.SameLine(ctx, 0, 8) else ImGui.Dummy(ctx, 0, 6) end
+    if busy and ImGui.BeginDisabled then ImGui.BeginDisabled(ctx, true) end
+    local bw = sideBySide and sideW or (availB - 8) / 2
+    if UI.quietButton('Render only##upredo', bw, K.SEG_H) and not busy then UI.uploadStart('render') end
+    if ImGui.IsItemHovered(ctx) == true and ImGui.SetTooltip then
+      ImGui.SetTooltip(ctx, 'Render and look at it first; upload afterwards.')
+    end
+    ImGui.SameLine(ctx, 0, 8)
+    if UI.quietButton('Choose a file...##uppick', bw, K.SEG_H) and not busy then UI.uploadPickFile() end
+    if busy and ImGui.EndDisabled then ImGui.EndDisabled(ctx) end
+  UI.cardEnd(card)
 
+  -- What goes out: only once there is a file.
+  if has or sent then
+    state.upShape = state.upShape .. 'f' .. (sent and 'u' or '') .. ((u.warnings and u.warnings[1]) and 'w' or '')
     ImGui.Dummy(ctx, 0, 8)
-    if busy and ImGui.BeginDisabled then ImGui.BeginDisabled(ctx, true) end
-    local halfB = (availB - 10) / 2
-    local sideBySide = halfB >= 130
-    local bw = sideBySide and halfB or availB
-    -- Quiet: the other ways of making a file, not the next step.
-    if UI.quietButton('Render##upredo', bw, K.BTN_H) and not busy then UI.uploadStart('render') end
-    if sideBySide then ImGui.SameLine(ctx, 0, 10) else ImGui.Dummy(ctx, 0, 8) end
-    if UI.quietButton('Choose a file...##uppick', bw, K.BTN_H) and not busy then
-      UI.uploadPickFile()
-    end
-    if busy and ImGui.EndDisabled then ImGui.EndDisabled(ctx) end
-  end)
+    card = UI.cardBegin('up_result')
+      UI.slot(1, { UI.fileFacts() })
+      if sent then
+        ImGui.PushFont(ctx, FONT, K.FONT_SMALL)
+        ImGui.TextDisabled(ctx, 'UPLOADED' .. (u.sentNotified and '  \u{00b7}  the artist has been told'
+                                                          or '  \u{00b7}  the artist was not told'))
+        ImGui.PopFont(ctx)
+      end
+      UI.filePeaks(UI.uploadWaveH())
+      ImGui.Dummy(ctx, 0, 4)
+      UI.slot(1, { UI.ellipsisMid(u.file or '', ImGui.GetContentRegionAvail(ctx)) })
+      if u.warnings and u.warnings[1] then UI.slot(1, { u.warnings[1] }, true) end
+    UI.cardEnd(card)
   end
-
-  -- Leaving. At the top of the page, above both cards (founder, 2026-11-29: "the button back to the
-  -- production has to be somewhere at the top, not at the very bottom"). At the foot it sat under the
-  -- edge of a docked window and had to be scrolled to. It stands on every frame, so nothing moves when an
-  -- upload starts or ends: while one runs it is greyed out (the veil above has the Cancel). Once the file
-  -- is up the big button of the send card says the same thing where the eye already is; this one stays.
-  local function blockLeave()
-    local busy = Up.busy() or u.pending
-    if busy and ImGui.BeginDisabled then ImGui.BeginDisabled(ctx, true) end
-    if UI.quietButton('Back to the production##upleave', 200, K.BTN_H) and not busy then
-      UI.uploadLeave(up)
-    end
-    if busy and ImGui.EndDisabled then ImGui.EndDisabled(ctx) end
-    ImGui.Dummy(ctx, 0, 6)
-  end
-
-  -- Two columns when there is room for them, one when there is not.
-  --
-  -- Every row on this page is a label at the left edge and its control at the
-  -- right, so in a wide window the middle was empty while the page itself ran
-  -- off the bottom and had to be scrolled -- reported from the device. Side by
-  -- side, the same content is about half as tall and the empty middle is what
-  -- pays for it.
-  --
-  -- The threshold is per column, not per window: below it the page is exactly
-  -- the page it has always been, stacked, which is the only shape a narrow
-  -- docker can hold. Decisions on the left, the button on the right.
-  blockLeave()
-  local availUp = ImGui.GetContentRegionAvail(ctx)
-  -- Two columns above the threshold, back to one only well below it. The plain
-  -- comparison sat on a knife edge for a reason that is easy to miss: a page
-  -- that does not fit grows a scrollbar, the scrollbar takes a few pixels of
-  -- width, and at a window width near the threshold that is enough to flip the
-  -- whole layout -- which changes the height, which decides the scrollbar. The
-  -- gap is what makes that impossible rather than unlikely.
-  local twoCol = state.upTwoCol
-  if twoCol == nil then twoCol = availUp >= K.UP_TWO_COL_MIN end
-  if availUp >= K.UP_TWO_COL_MIN then twoCol = true
-  elseif availUp < K.UP_TWO_COL_MIN - K.UP_TWO_COL_HYST then twoCol = false end
-  state.upTwoCol = twoCol
-  -- Empty slots fold away in one column only (UI.slot); side by side the rows
-  -- still have to line up.
-  UI.slotsCompact = not twoCol
-  if twoCol then
-    local colW = math.floor((availUp - K.UP_COL_GAP) / 2)
-    local cf = ImGui.ChildFlags_AutoResizeY and ImGui.ChildFlags_AutoResizeY() or 0
-    -- Same contract as UI.cardBegin: ReaImGui closes the child itself when
-    -- BeginChild returns false, so EndChild is only ours to call when it is
-    -- open. Calling it either way is one End too many and takes the window
-    -- with it.
-    -- Row by row, not column by column. Two stacks side by side line up at the
-    -- top and nowhere else; drawn as rows, the second pair of headings sits on
-    -- one line because the pair above it is one height.
-    local lOpen = ImGui.BeginChild(ctx, '##upcolL', colW, 0, cf)
-    if lOpen then blockTarget('r1') end
-    if lOpen then ImGui.EndChild(ctx) end
-    ImGui.SameLine(ctx, 0, K.UP_COL_GAP)
-    local rOpen = ImGui.BeginChild(ctx, '##upcolR', colW, 0, cf)
-    if rOpen then blockAfter('r1') end
-    if rOpen then ImGui.EndChild(ctx) end
-    UI.cardRow('r1', 'up_target', 'up_after')
-
-    ImGui.Dummy(ctx, 0, 2)
-    local l2 = ImGui.BeginChild(ctx, '##upcolL2', colW, 0, cf)
-    if l2 then blockRender('r2') end
-    if l2 then ImGui.EndChild(ctx) end
-    ImGui.SameLine(ctx, 0, K.UP_COL_GAP)
-    local r2 = ImGui.BeginChild(ctx, '##upcolR2', colW, 0, cf)
-    if r2 then blockSend('r2') end
-    if r2 then ImGui.EndChild(ctx) end
-    UI.cardRow('r2', 'up_render', 'up_go')
-  else
-    blockTarget(); blockRender(); blockAfter(); blockSend()
-  end
-  blockResult()
-  UI.mixRegionsCard()
-  -- What the page took, so the strip above knows how much room is left over
-  -- next frame. Measured here rather than one level up: this is the only place
-  -- that knows where the page began.
   local endY = ImGui.GetCursorPosY(ctx)
   if pageY0 and endY and endY > pageY0 then state.upPageH = endY - pageY0 end
-  UI.slotsCompact = false
-
 end
 
 -- ── Render regions ──────────────────────────────────────────────────────────
@@ -12460,7 +12401,13 @@ function UI.mixRenderBegin(rows, notify, notiz)
   -- carries this id, sends no mail of its own, and POST /reaper/mix/render-fertig sends one at the end with the
   -- one note. An older worker: a mail per upload as before, the note on each.
   local sammel = state.apiFeatures and state.apiFeatures['mix_render'] and true or false
+  -- Render and Keep from the page (Entwurf, 2026-12-07); before, regions were
+  -- always the full mix and always kept.
+  -- Regions always render the full mix (the founder, 2026-12-07: no
+  -- "Selected tracks" here); only Keep the render comes from the page.
+  local u = UI.uploadDefaults()
   state.mixJob = { mixe = true, list = list, i = 1, phase = 'render', notify = notify and true or false,
+                   keepRender = u.keepRender ~= false,
                    done = {}, skipped = {}, pid = p.id,
                    renderId = sammel and Alb.uuid() or nil,
                    notiz = notify and notiz or nil }
@@ -12508,9 +12455,35 @@ function UI.rgnRow(p, row, targets, canNew, busy)
   local x0 = ImGui.GetCursorPosX(ctx)
   local label = row.name ~= '' and row.name or ('Region ' .. tostring(row.region.num))
   local fits = avail >= comboW + 80
-  ImGui.Text(ctx, UI.ellipsisEnd(label, fits and math.max(60, avail - comboW - 14) or avail))
-  if fits then ImGui.SameLine(ctx, x0 + math.max(0, avail - comboW)) end
+  -- One line per region (Entwurf, 2026-12-07): name, its time dim beside it,
+  -- the choice on the right -- like the album table.
+  local timeT = ('%s \u{2013} %s'):format(Alb.time(row.region.start), Alb.time(row.region.stop))
+  local ry = ImGui.GetCursorPosY(ctx)
+  local tY = ry + (K.SEG_H - UI.lineH()) / 2
+  ImGui.SetCursorPosY(ctx, tY)
+  local roomL = fits and math.max(60, avail - comboW - 14) or avail
+  local tw = ImGui.CalcTextSize(ctx, timeT)
+  -- Name and time on one line when both fit; in a narrow docker the time goes
+  -- small under the name rather than cutting the name ("Nachtf...").
+  local inline = ImGui.CalcTextSize(ctx, label) + 10 + tw <= roomL
+  if inline then
+    ImGui.Text(ctx, label)
+    ImGui.SameLine(ctx, 0, 10)
+    ImGui.SetCursorPosY(ctx, tY)
+    ImGui.TextDisabled(ctx, timeT)
+  else
+    ImGui.SetCursorPosY(ctx, ry)
+    ImGui.BeginGroup(ctx)
+    ImGui.Text(ctx, UI.ellipsisEnd(label, roomL))
+    ImGui.PushFont(ctx, FONT, K.FONT_SMALL)
+    ImGui.TextDisabled(ctx, timeT)
+    ImGui.PopFont(ctx)
+    ImGui.EndGroup(ctx)
+  end
+  if fits then ImGui.SameLine(ctx, x0 + math.max(0, avail - comboW)); ImGui.SetCursorPosY(ctx, ry) end
   ImGui.SetNextItemWidth(ctx, math.min(comboW, avail))
+  local fp = ImGui.StyleVar_FramePadding and ImGui.StyleVar_FramePadding()
+  if fp then ImGui.PushStyleVar(ctx, fp, 10, (K.SEG_H - UI.lineH()) / 2) end
   local preview = 'Do not render'
   -- The region that fills the empty first place says so (it is set as a new mix, but goes to the first mix).
   if row.fills then preview = 'First mix "' .. row.name .. '"'
@@ -12528,25 +12501,78 @@ function UI.rgnRow(p, row, targets, canNew, busy)
     end
     ImGui.EndCombo(ctx)
   end
+  if fp then ImGui.PopStyleVar(ctx, 1) end
   if busy then ImGui.EndDisabled(ctx) end
-  ImGui.PushFont(ctx, FONT, K.FONT_SMALL)
-  ImGui.TextDisabled(ctx, ('%s - %s'):format(Alb.time(row.region.start), Alb.time(row.region.stop)))
-  ImGui.PopFont(ctx)
   ImGui.PopID(ctx)
-  ImGui.Dummy(ctx, 0, 3)
+  ImGui.Dummy(ctx, 0, 2)
 end
 
-function UI.mixRegionsCard()
+-- With "Selected tracks", which ones: read from REAPER every frame, so the
+-- line follows the selection while the page is open.
+function UI.selTracksLine()
+  local n = r.CountSelectedTracks and r.CountSelectedTracks(0) or 0
+  local line, warn
+  if n == 0 then
+    line, warn = 'No track is selected in REAPER. Select the tracks to render.', true
+  else
+    local names = {}
+    for i = 0, math.min(n, 4) - 1 do
+      local tr = r.GetSelectedTrack(0, i)
+      local _, nm = r.GetTrackName(tr)
+      names[#names+1] = (nm and nm ~= '') and nm or ('Track ' .. (i + 1))
+    end
+    line = ('%d selected: %s%s'):format(n, table.concat(names, ', '), n > 4 and ', ...' or '')
+  end
+  ImGui.PushFont(ctx, FONT, K.FONT_SMALL)
+  ImGui.PushStyleColor(ctx, ImGui.Col_Text(), warn and CP_COLORS.danger or CP_COLORS.textDim)
+  ImGui.Text(ctx, UI.ellipsisEnd(line, ImGui.GetContentRegionAvail(ctx)))
+  ImGui.PopStyleColor(ctx)
+  ImGui.PopFont(ctx)
+end
+
+-- The "Render" row (Full mix / Selected tracks), the same on both tabs of the
+-- upload page: one setting, like "Tell the artist".
+function UI.renderSourceRow(u, segW, id)
+  if u.source ~= 'viamaster' then u.source = 'master' end
+  UI.row('Render', 'What comes out of REAPER. Full mix: the master, exactly what you hear. ' ..
+         'Selected tracks: only the tracks selected in REAPER, still through your master ' ..
+         'chain -- for an instrumental, select everything except the vocals. Always FLAC ' ..
+         '24 bit, stereo, project rate.', segW, function()
+    local sPick = UI.segmented(id or '##upsrc', K.UP_SRC_LABELS, u.source == 'viamaster' and 2 or 1, segW)
+    if sPick and K.UP_SRC_KEYS[sPick] then u.source = K.UP_SRC_KEYS[sPick] end
+  end, nil, 28)
+  if u.source == 'viamaster' then UI.selTracksLine() end
+end
+
+function UI.mixRegionsCard(inTab)
   local p = state.boundProduction
   local rows = UI.rgnRows(p)
   local job = state.mixJob
   if not rows and not job then return end
-  UI.section('Render regions')
+  if not inTab then UI.section('Render regions') end
+  local u0 = UI.uploadDefaults()
+  if inTab then
+    -- The same two switches as the other tab: they are one setting.
+    local c = UI.cardBegin('up_mixe_set')
+      UI.row('Tell the artist', 'One mail for all the regions that go up.', 32, function()
+        local hit, on = UI.toggle('##rgnnotify', u0.notify)
+        if hit then u0.notify = on end
+      end, nil, K.TOGGLE_H)
+      UI.rowSep()
+      UI.row('Keep the render', 'Each region\'s file stays in your project folder. Off: ' ..
+             'deleted once it is uploaded.', 32, function()
+        local hit, on = UI.toggle('##rgnkeep', u0.keepRender)
+        if hit then u0.keepRender = on end
+      end, nil, K.TOGGLE_H)
+    UI.cardEnd(c)
+    ImGui.Dummy(ctx, 0, 8)
+  end
   UI.cardGrid('up_mixe', nil, function()
     local running = UI.mixBusy()
     local n = UI.rgnCount(rows)
     -- Closed until asked for or until a region is set: a project of verses and choruses needs no list of them.
-    local open = state.rgnOpen or n > 0 or job ~= nil
+    -- In its own tab it is always open: the tab is the asking.
+    local open = inTab or state.rgnOpen or n > 0 or job ~= nil
     if rows and not open then
       UI.textDim(('%d region%s in this project. Each one can go up as a version of a track of this song, or as a new mix.')
                  :format(#rows, #rows == 1 and '' or 's'))
@@ -12594,14 +12620,25 @@ function UI.mixRegionsCard()
                             end
                           end }
       end
-      if n == 0 then
+      if n == 0 and not inTab then
         btns[#btns+1] = { label = 'Hide##rgnclose', w = 90, quiet = true, fn = function() state.rgnOpen = false end }
       end
       if #btns > 0 then UI.buttonRow(btns) end
     end
     local line = UI.mixJobLine()
     if line then ImGui.Dummy(ctx, 0, 4); UI.textDim(line) end
-    UI.textDim('Each region set to a track is rendered like a time selection over its bounds (FLAC 24 bit, stereo, no tail) and goes up as a new version of that track. A region named "Original" or like a mix is set for you. Your render settings and your time selection are put back afterwards.')
+    local how = 'Each region set to a track is rendered like a time selection over its bounds (FLAC 24 bit, stereo, no tail) and goes up as a new version of that track. A region named "Original" or like a mix is set for you. Your render settings and your time selection are put back afterwards.'
+    if inTab then
+      if n == 0 and not job then
+        ImGui.PushFont(ctx, FONT, K.FONT_SMALL)
+        UI.textDim('Pick for each region where it goes. "Do not render" leaves it out.')
+        ImGui.PopFont(ctx)
+      end
+      ImGui.SameLine(ctx, 0, 8)
+      UI.help('##rgnhow', how)
+    else
+      UI.textDim(how)
+    end
   end)
 end
 
@@ -14071,7 +14108,7 @@ function Alb.renderStep(job0)
     end
     local okP, pk = pcall(Rnd.peaks, info.path, info.length)
     Up.begin({ path = info.path, productionId = it.pid, trackType = it.trackType,
-               title = it.fileTitle or it.title, notify = job.notify, keepRender = true,
+               title = it.fileTitle or it.title, notify = job.notify, keepRender = job.keepRender ~= false,
                duration = info.length, waveform = (okP and type(pk) == 'table') and pk or nil,
                dawStart = it.start,
                albumRenderId = (not job.mixe) and job.renderId or nil,
@@ -14298,82 +14335,139 @@ function Alb.time(s)
 end
 
 function UI.album()
+  -- Entwurf "kompakte Oberflaeche" (2026-12-07): ONE table instead of the
+  -- region list and the render list underneath it, which named the same songs
+  -- twice. Per region: render yes/no, name and time, the song it goes to.
   local a = Alb.album()
   local st = Alb.st()
-  UI.section(((a and a.art == 'ep') and 'EP' or 'Album') .. ' session')
-  local head = UI.cardBegin('alb_head')
-  if head.open then
+  local ep = (a and a.art == 'ep')
+  local running = Alb.busy()
+  do
+    if UI.iconButton('##albback', 'back', 'Back to the player', K.SEG_H) then state.screen = 'main' end
+    ImGui.SameLine(ctx, 0, 10)
+    local x0 = ImGui.GetCursorPosX(ctx)
+    local y0 = ImGui.GetCursorPosY(ctx)
+    local avail = ImGui.GetContentRegionAvail(ctx)
+    local leave = ep and 'Leave EP' or 'Leave album'
+    local lw = ImGui.CalcTextSize(ctx, leave) + 24
+    ImGui.BeginGroup(ctx)
     ImGui.PushFont(ctx, FONT, K.FONT_SMALL)
-    ImGui.PushStyleColor(ctx, ImGui.Col_Text(), CP_COLORS.textDim)
-    ImGui.Text(ctx, ((a and a.artist_name) or '-'):upper())
-    ImGui.PopStyleColor(ctx)
+    ImGui.TextDisabled(ctx, ((a and a.artist_name) or '-'):upper() .. (ep and '  \u{b7}  EP' or '  \u{b7}  ALBUM'))
     ImGui.PopFont(ctx)
     ImGui.PushFont(ctx, FONT_BOLD, K.FONT_LEAD)
     ImGui.Text(ctx, (a and a.titel) or '(album not found)')
     ImGui.PopFont(ctx)
+    ImGui.EndGroup(ctx)
+    ImGui.SameLine(ctx)
+    ImGui.SetCursorPosX(ctx, x0 + math.max(0, avail - lw))
+    ImGui.SetCursorPosY(ctx, y0 + 4)
+    if UI.quietButton(leave .. '##albleave', lw, K.BTN_H) then Alb.leave(true) end
     if st.note then UI.textDim(st.note) end
-    UI.buttonRow({
-      { label = 'Back to the player##albback', w = 150, fn = function() state.screen = 'main' end },
-      -- "Leave EP" in an EP (the head already said "EP session"; final test 2026-11-24).
-      { label = ((a and a.art == 'ep') and 'Leave EP' or 'Leave album') .. '##albleave', w = 110, fn = function() Alb.leave(true) end },
-    })
+    ImGui.Dummy(ctx, 0, 6)
   end
-  UI.cardEnd(head)
 
   local rows, missing, outOfOrder, regions, songs, map, elsewhere, ls = Alb.assigned()
   local byPid = {}
   for _, s in ipairs(songs) do byPid[s.pid] = s end
+  local inRows = {}
+  for _, row in ipairs(rows) do inRows[row.song.pid] = true end
+  local job = st.job
 
-  UI.section('Regions')
   local tab = UI.cardBegin('alb_regions')
   if tab.open then
     if ls and ls.offer then UI.albumLane(ls) end
     if #regions == 0 then
-      if ls and ls.offer and ls.sel then
-        UI.textDim('This lane has no regions. Pick the lane your songs are in, or move one region per song into this lane.')
-      else
-        UI.textDim('This project has no regions. Make one region per song (Shift+R over a time selection), then come back here.')
-      end
-    end
-    local avail = ImGui.GetContentRegionAvail(ctx)
-    local comboW = math.max(120, math.min(240, avail * 0.45))
-    for _, rg in ipairs(regions) do
-      ImGui.PushID(ctx, rg.key)
-      local pid = map[rg.key]
+      UI.textDim((ls and ls.offer and ls.sel)
+        and 'This lane has no regions. Pick the lane your songs are in.'
+        or  'No regions yet. Make one region per song (Shift+R over a time selection).')
+    else
+      -- Column heads, small and dim.
+      local avail = ImGui.GetContentRegionAvail(ctx)
+      local comboW = math.max(120, math.min(220, avail * 0.40))
       local x0 = ImGui.GetCursorPosX(ctx)
-      local label = ('R%s  %s'):format(tostring(rg.num), rg.name ~= '' and rg.name or '(no name)')
-      ImGui.Text(ctx, UI.ellipsisEnd(label, math.max(60, avail - comboW - 14)))
-      ImGui.SameLine(ctx, x0 + math.max(0, avail - comboW))
-      ImGui.SetNextItemWidth(ctx, comboW)
-      local preview = (pid and byPid[pid]) and byPid[pid].title or '(not assigned)'
-      if ImGui.BeginCombo(ctx, '##albmap', preview) then
-        if ImGui.Selectable(ctx, '(not assigned)##none', pid == nil) then Alb.assign(rg.key, nil) end
-        for _, s in ipairs(songs) do
-          if ImGui.Selectable(ctx, ('%d. %s##s%s'):format(s.position, s.title, s.pid), pid == s.pid) then
-            Alb.assign(rg.key, s.pid)
-          end
-        end
-        ImGui.EndCombo(ctx)
-      end
       ImGui.PushFont(ctx, FONT, K.FONT_SMALL)
-      ImGui.TextDisabled(ctx, ('%s - %s'):format(Alb.time(rg.start), Alb.time(rg.stop)))
-      ImGui.PopFont(ctx)
-      if not (pid and byPid[pid]) then
-        if ImGui.SmallButton(ctx, 'Create as new song in the album') then
-          st.newFor = { key = rg.key, title = Alb.cleanTitle(rg.name) }
-        end
+      -- Column heads only where there is room for them; in a docker at the
+      -- side "SONG" ran into the link.
+      local sugW = ImGui.CalcTextSize(ctx, 'Suggest by name')
+      if avail >= 480 then
+        ImGui.TextDisabled(ctx, 'RENDER   REGION')
+        ImGui.SameLine(ctx, x0 + avail - comboW)
+        ImGui.TextDisabled(ctx, 'SONG')
+        ImGui.SameLine(ctx)
       end
-      ImGui.PopID(ctx)
-      ImGui.Dummy(ctx, 0, 3)
+      ImGui.SetCursorPosX(ctx, x0 + avail - sugW)
+      if UI.linkText('Suggest by name', '##albsuggest') then
+        local n = Alb.applySuggestions()
+        st.note = (n > 0) and (('%d region(s) assigned by name.'):format(n)) or 'No further name matches.'
+      end
+      ImGui.PopFont(ctx)
+      ImGui.Dummy(ctx, 0, 2)
+      for _, rg in ipairs(regions) do
+        ImGui.PushID(ctx, rg.key)
+        local pid = map[rg.key]
+        local rx = ImGui.GetCursorPosX(ctx)
+        local ry = ImGui.GetCursorPosY(ctx)
+        local tY = ry + (K.SEG_H - UI.lineH()) / 2
+        -- Render toggle, only for a region that goes somewhere.
+        ImGui.SetCursorPosY(ctx, ry + (K.SEG_H - K.TOGGLE_H) / 2)
+        if pid and inRows[pid] then
+          local on = st.sel[pid] ~= false
+          local hit, val = UI.toggle('##albsel', on, running)
+          if hit and not running then st.sel[pid] = val and true or false end
+        else
+          ImGui.Dummy(ctx, 32, K.TOGGLE_H)
+        end
+        ImGui.SameLine(ctx, 0, 14)
+        ImGui.SetCursorPosY(ctx, tY)
+        local name = rg.name ~= '' and rg.name or '(no name)'
+        local timeT = ('%s \u{2013} %s'):format(Alb.time(rg.start), Alb.time(rg.stop))
+        local mark = ''
+        if job and pid then
+          for _, d in ipairs(job.done) do if d.pid == pid then mark = '  \u{2713}' end end
+        end
+        local room = math.max(60, avail - comboW - (ImGui.GetCursorPosX(ctx) - rx) - 16)
+        if ImGui.CalcTextSize(ctx, name .. mark) + 10 + ImGui.CalcTextSize(ctx, timeT) <= room then
+          ImGui.Text(ctx, name .. mark)
+          ImGui.SameLine(ctx, 0, 10)
+          ImGui.SetCursorPosY(ctx, tY)
+          ImGui.TextDisabled(ctx, timeT)
+        else
+          -- Narrow: the time small under the name instead of cutting the name.
+          ImGui.SetCursorPosY(ctx, ry)
+          ImGui.BeginGroup(ctx)
+          ImGui.Text(ctx, UI.ellipsisEnd(name .. mark, room))
+          ImGui.PushFont(ctx, FONT, K.FONT_SMALL)
+          ImGui.TextDisabled(ctx, timeT)
+          ImGui.PopFont(ctx)
+          ImGui.EndGroup(ctx)
+        end
+        ImGui.SameLine(ctx)
+        ImGui.SetCursorPosX(ctx, x0 + avail - comboW)
+        ImGui.SetCursorPosY(ctx, ry)
+        ImGui.SetNextItemWidth(ctx, comboW)
+        local preview = (pid and byPid[pid]) and (('%d. %s'):format(byPid[pid].position, byPid[pid].title)) or '\u{2014}'
+        local fp = ImGui.StyleVar_FramePadding and ImGui.StyleVar_FramePadding()
+        if fp then ImGui.PushStyleVar(ctx, fp, 10, (K.SEG_H - UI.lineH()) / 2) end
+        if ImGui.BeginCombo(ctx, '##albmap', preview) then
+          if ImGui.Selectable(ctx, 'Not part of the album##none', pid == nil) then Alb.assign(rg.key, nil) end
+          for _, s in ipairs(songs) do
+            if ImGui.Selectable(ctx, ('%d. %s##s%s'):format(s.position, s.title, s.pid), pid == s.pid) then
+              Alb.assign(rg.key, s.pid)
+            end
+          end
+          if ImGui.Selectable(ctx, '+ New song from this region##new') then
+            st.newFor = { key = rg.key, title = Alb.cleanTitle(rg.name) }
+          end
+          ImGui.EndCombo(ctx)
+        end
+        if fp then ImGui.PopStyleVar(ctx, 1) end
+        ImGui.PopID(ctx)
+        ImGui.Dummy(ctx, 0, 2)
+      end
     end
-    UI.buttonRow({ { label = 'Suggest by name##albsuggest', w = 150, fn = function()
-      local n = Alb.applySuggestions()
-      st.note = (n > 0) and (('%d region(s) assigned by name.'):format(n)) or 'No further name matches.'
-    end } })
-    for _, m in ipairs(missing) do
-      UI.textDim(('"%s": its region is gone. Assign it to a region again.'):format(m.song.title))
-    end
-    -- Songs whose region sits in another lane: one line per lane, not per song.
+    -- What does not add up, one dim line each.
+    local probs = {}
+    for _, m in ipairs(missing) do probs[#probs+1] = ('"%s": its region is gone.'):format(m.song.title) end
     local has, byLane, laneOrder = {}, {}, {}
     for _, e in ipairs(elsewhere or {}) do
       if not byLane[e.lane] then byLane[e.lane] = {}; laneOrder[#laneOrder+1] = e.lane end
@@ -14381,110 +14475,97 @@ function UI.album()
       has[e.song.pid] = true
     end
     for _, lane in ipairs(laneOrder) do
-      UI.textDim(('Left out, their region is in the lane "%s": %s'):format(lane, table.concat(byLane[lane], ', ')))
+      probs[#probs+1] = ('In the lane "%s": %s'):format(lane, table.concat(byLane[lane], ', '))
     end
     local without = {}
     for _, row in ipairs(rows) do has[row.song.pid] = true end
     for _, s in ipairs(songs) do if not has[s.pid] then without[#without+1] = s.title end end
-    if #without > 0 then UI.textDim('No region yet: ' .. table.concat(without, ', ')) end
-    if outOfOrder then
-      UI.textDim('The regions run in a different order than the album in CuePort. CuePort\'s order counts; nothing is changed.')
+    if #without > 0 then probs[#probs+1] = 'No region yet: ' .. table.concat(without, ', ') end
+    if outOfOrder then probs[#probs+1] = 'Regions run in a different order than the album. CuePort\'s order counts.' end
+    if #probs > 0 then
+      ImGui.Dummy(ctx, 0, 4)
+      ImGui.PushFont(ctx, FONT, K.FONT_SMALL)
+      for _, pr in ipairs(probs) do UI.textDim(pr) end
+      ImGui.PopFont(ctx)
     end
   end
   UI.cardEnd(tab)
 
-  UI.section('Render and upload')
+  if #rows == 0 then return end
+  ImGui.Dummy(ctx, 0, 8)
   local ren = UI.cardBegin('alb_render')
   if ren.open then
-    local job = st.job
-    local running = Alb.busy()
-    if #rows == 0 then UI.textDim('Assign at least one region to a song first.') end
-    for _, row in ipairs(rows) do
-      local pid = row.song.pid
-      local on = st.sel[pid] ~= false
-      local hit, val = UI.toggle('##albsel' .. pid, on, running)
-      if hit and not running then st.sel[pid] = val and true or false end
-      ImGui.SameLine(ctx, 0, 8)
-      local mark = ''
-      if job then
-        for _, d in ipairs(job.done) do if d.pid == pid then mark = '  -- uploaded' end end
+    local kinds = Alb.trackKinds(rows)
+    if #kinds > 1 then
+      local cur = Alb.trackType(rows)
+      local labels, active = {}, 1
+      for i, k in ipairs(kinds) do
+        labels[i] = UI.versionTypeLabel(k, false)
+        if k == cur then active = i end
       end
-      local line = ('%d. %s  (%s)%s'):format(row.song.position, row.song.title,
-                   Alb.time(row.region.stop - row.region.start), mark)
-      ImGui.Text(ctx, UI.ellipsisEnd(line, math.max(60, (ImGui.GetContentRegionAvail(ctx) or 0))))
-    end
-    if #rows > 0 then
-      -- One track for the whole album (2026-11-24), like the switch on a single
-      -- upload: a switch when it fits, wrapping pills when it does not.
-      local kinds = Alb.trackKinds(rows)
-      if #kinds > 1 then
-        local cur = Alb.trackType(rows)
-        ImGui.Dummy(ctx, 0, 4)
-        ImGui.Text(ctx, 'Track for all songs')
-        local labels, active = {}, 1
-        for i, k in ipairs(kinds) do
-          labels[i] = UI.versionTypeLabel(k, false)
-          if k == cur then active = i end
+      local room = ImGui.GetContentRegionAvail(ctx) - 120
+      if UI.segmentedMinW(labels) + 8 <= room then
+        local segW = UI.segmentedMinW(labels) + 8
+        UI.row('Upload as', 'One track for all songs.', segW, function()
+          local pick = UI.segmented('##albkind', labels, active, segW)
+          if pick and kinds[pick] and not running then st.trackType = kinds[pick] end
+        end, nil, 28)
+      else
+        local widest = 0
+        for _, l in ipairs(labels) do
+          local tw = ImGui.CalcTextSize(ctx, l)
+          if tw > widest then widest = tw end
         end
-        local room = ImGui.GetContentRegionAvail(ctx)
-        local pick
-        if UI.segmentedMinW(labels) <= room then
-          pick = UI.segmented('##albkind', labels, active, math.min(360, room))
-        else
-          ImGui.PushFont(ctx, FONT, K.FONT_SMALL)
-          local used, first = 0, true
-          for i, l in ipairs(labels) do
-            local w = math.max(34, ImGui.CalcTextSize(ctx, l) + 20)
-            if first then
-              used, first = w, false
-            elseif used + 6 + w <= room then
-              ImGui.SameLine(ctx, 0, 6)
-              used = used + 6 + w
-            else
-              used = w
+        local cw = math.min(room, widest + 44)
+        UI.row('Upload as', 'One track for all songs.', cw, function()
+          ImGui.SetNextItemWidth(ctx, cw)
+          local fp = ImGui.StyleVar_FramePadding and ImGui.StyleVar_FramePadding()
+          if fp then ImGui.PushStyleVar(ctx, fp, 10, (K.SEG_H - UI.lineH()) / 2) end
+          if ImGui.BeginCombo(ctx, '##albkindcombo', labels[active]) then
+            for i, l in ipairs(labels) do
+              if ImGui.Selectable(ctx, l .. '##ak' .. i, i == active) and not running then st.trackType = kinds[i] end
             end
-            if UI.pill('##albkind_' .. kinds[i], l, i == active, w) then pick = i end
+            ImGui.EndCombo(ctx)
           end
-          ImGui.PopFont(ctx)
-        end
-        if pick and kinds[pick] and not running then st.trackType = kinds[pick] end
+          if fp then ImGui.PopStyleVar(ctx, 1) end
+        end, nil, 28)
       end
-      ImGui.Dummy(ctx, 0, 4)
-      local notify = getGlobalExt(K.ALB_NOTIFY_KEY) ~= '0'
+      UI.rowSep()
+    end
+    local notify = getGlobalExt(K.ALB_NOTIFY_KEY) ~= '0'
+    UI.row('Tell the artist', ep and 'One mail for the whole EP.' or 'One mail for the whole album.', 32, function()
       local nh, nv = UI.toggle('##albnotify', notify, running)
       if nh and not running then setGlobalExt(K.ALB_NOTIFY_KEY, nv and '1' or '0') end
-      ImGui.SameLine(ctx, 0, 8)
-      -- Wrapped: in a narrow docker the sentence ran past the card's edge
-      -- ("... for the whole alb"), seen in REAPER on 2026-11-24.
-      if ImGui.PushTextWrapPos then ImGui.PushTextWrapPos(ctx, 0) end
-      local ep = (Alb.album() or {}).art == 'ep'
-      ImGui.Text(ctx, ep and 'Tell the artist (one mail for the whole EP)' or 'Tell the artist (one mail for the whole album)')
-      if ImGui.PopTextWrapPos then ImGui.PopTextWrapPos(ctx) end
-      ImGui.Dummy(ctx, 0, 6)
-      local n = 0
-      for _, row in ipairs(rows) do if st.sel[row.song.pid] ~= false then n = n + 1 end end
-      if running then
-        UI.buttonRow({ { label = 'Cancel##albcancel', w = 110, fn = Alb.renderCancel } })
-      elseif job and job.phase == 'stopped' then
-        UI.buttonRow({
-          { label = 'Try again##albretry', w = 120, primary = true, fn = Alb.renderRetry },
-          { label = 'Skip this song##albskip', w = 130, fn = Alb.renderSkip },
-          { label = 'Cancel##albcancel2', w = 90, fn = Alb.renderCancel },
-        })
-      elseif n > 0 then
-        UI.buttonRow({ { label = ('Render %d song%s and upload##albgo'):format(n, n == 1 and '' or 's'),
-                         w = 240, primary = true, fn = function()
-                           if notify and UI.notizMoeglich() then
-                             UI.notizFragen('album', function(nz) Alb.renderBegin(notify, nz) end, 'Render & upload')
-                           else
-                             Alb.renderBegin(notify)
-                           end
-                         end } })
+    end, nil, K.TOGGLE_H)
+    ImGui.Dummy(ctx, 0, 6)
+    local n = 0
+    for _, row in ipairs(rows) do if st.sel[row.song.pid] ~= false then n = n + 1 end end
+    local availB = ImGui.GetContentRegionAvail(ctx)
+    if running then
+      UI.buttonRow({ { label = 'Cancel##albcancel', w = 110, fn = Alb.renderCancel } })
+    elseif job and job.phase == 'stopped' then
+      UI.buttonRow({
+        { label = 'Try again##albretry', w = 120, primary = true, fn = Alb.renderRetry },
+        { label = 'Skip this song##albskip', w = 130, fn = Alb.renderSkip },
+        { label = 'Cancel##albcancel2', w = 90, fn = Alb.renderCancel },
+      })
+    elseif n > 0 then
+      if UI.primaryButton(('Render & upload %d song%s##albgo'):format(n, n == 1 and '' or 's'),
+                          math.max(200, availB - 24), K.SEG_H) then
+        if notify and UI.notizMoeglich() then
+          UI.notizFragen('album', function(nz) Alb.renderBegin(notify, nz) end, 'Render & upload')
+        else
+          Alb.renderBegin(notify)
+        end
       end
-      local line = Alb.jobLine()
-      if line then ImGui.Dummy(ctx, 0, 4); UI.textDim(line) end
-      UI.textDim('Each region is rendered like a time selection over its bounds (FLAC 24 bit, stereo, no tail) and goes up as a new version of its song. Your render settings and your time selection are put back afterwards.')
+      ImGui.SameLine(ctx, 0, 8)
+      ImGui.SetCursorPosY(ctx, ImGui.GetCursorPosY(ctx) + (K.SEG_H - UI.lineH()) / 2)
+      UI.help('##albhow', 'Each region is rendered like a time selection over its bounds ' ..
+              '(FLAC 24 bit, stereo, no tail) and goes up as a new version of its song. ' ..
+              'Your render settings and your time selection are put back afterwards.')
     end
+    local line = Alb.jobLine()
+    if line then ImGui.Dummy(ctx, 0, 4); UI.textDim(line) end
   end
   UI.cardEnd(ren)
 end

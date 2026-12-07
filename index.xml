@@ -23,7 +23,7 @@ Reaper integration for CuePort. The comments on a production, the artist's and t
 - Project markers for the comments, optional, and a marker where the open version begins\par
 - Every version remembers where it begins in the project, and the ruler's 0:00 follows it\par
 - A/B compare against the uploaded version, routed past the master so the finished bounce stays uncolored\par
-- Render straight from Reaper and send it back as a new version in one press, without the browser\par
+- Render straight from Reaper and send it back as a new version in one press, without the browser: one tab for the whole song, one for a version per region\par
 - Album sessions: one project for a whole album or EP, one region per song, rendered and sent in one go\par
 - Mixes such as an Extended Mix or Radio Edit as tracks of their own; any region of the project can go up as a version of a track or as a new mix, with one note and one mail for the whole run\par
 - The render that stays beside your project is named after the song, the mix, the track and the version\par
@@ -48,20 +48,34 @@ Reaper integration for CuePort. The comments on a production, the artist's and t
 2. Open the Reaper Actions list and run \b cueport_sync.lua\b0 .\par
 3. Open CuePort in your browser, generate a pairing code, and type it into the plugin.\par
 4. Pick a production and bind it to the open .rpp.\par
-5. The comments come in by themselves; \b Sync comments\b0  fetches them right now.\par
+5. The comments come in by themselves; the sync arrow fetches them right now.\par
 \par
 \b Time alignment\b0\par
-Every version remembers where it begins in your project, stored in CuePort. A render sent from the script brings it along; for a version uploaded in the browser, set it once from the edit cursor. The ruler's 0:00 follows the open version, so CuePort's comment times are your ruler's times; turn that off in Settings and your own Project start time comes back.\par
+Every version remembers where it begins in your project, stored in CuePort. A render sent from the script brings it along; for a version uploaded in the browser, click Set start under the waveform once, with the edit cursor where it begins. The ruler's 0:00 follows the open version, so CuePort's comment times are your ruler's times; turn that off in Settings and your own Project start time comes back.\par
 \par
 MIT licensed. The full text, the third-party notices and a list of everything the script touches in your project are on the About screen in the script itself.\par
 }</description>
         <link rel="website">https://cueport.app</link>
       </metadata>
-      <version name="1.46.0" author="CuePort" time="2026-12-03T15:19:56Z">
+      <version name="1.47.0" author="CuePort" time="2026-12-07T00:00:00Z">
         <changelog><![CDATA[
-CuePort Sync 1.46.0
+CuePort Sync 1.47.0
 
 Only one version is listed here, and it is the one that is really on the server. Older builds are not kept, so listing them would offer downloads that cannot be delivered.
+
+NEW IN 1.47.0
+
+A calmer, more compact window, with less text and the same features. Every explanation moved behind a "?" or a tooltip.
+
+- Production: the big cover stays where it was. Next to it the artist, the title, a sync arrow with "Synced just now", and one line with the track, the versions and Upload. Under the waveform one transport row: Play, Stop, A/B and the clock.
+- Where a version begins: instead of a card, "Set start" in the transport row (click it with the edit cursor where the version begins). Once known it reads "Starts at ...", and a click on it offers Clear.
+- Upload page in two tabs: Single render (one version of the song) and Region render (one version per region). Single render asks Render (Full mix or Selected tracks), Length (Whole project or Time selection), Upload as, Tell the artist and Keep the render, then one button Render & upload, with Render only and Choose a file beside it.
+- Region render: one line per region with its time and where it goes, and Tell the artist and Keep the render on top. Regions always render the full mix.
+- Production list: back, search, new production and refresh in one row; the open production is marked and its artist unfolded.
+- Album session: one table for regions and songs, and the render settings in one card.
+- Settings in four groups (General, Look, Window, Project markers) plus Advanced, closed until you open it. Comments: Beside, Below or Off in one switch.
+- About: two cards, the rest one click away. The menu no longer carries Sync, which is on the production now.
+- Docked narrow at the side of REAPER: the comment list moves under the production instead of disappearing, and rows that do not fit wrap or turn into dropdowns instead of being cut off.
 
 NEW IN 1.46.0
 
