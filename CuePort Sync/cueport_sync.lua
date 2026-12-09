@@ -1,5 +1,5 @@
 -- @description CuePort Sync
--- @version 1.47.0
+-- @version 1.47.1
 -- @author CuePort
 -- @website https://cueport.app
 -- @about
@@ -88,7 +88,7 @@
 
 local K = {}
 
-K.VERSION            = '1.47.0'
+K.VERSION            = '1.47.1'
 -- CuePort's own API address. Until v1.38 the script talked to the older
 -- workers.dev address of the same service; that one stays up for copies of the
 -- script that have not updated yet, so nobody is cut off by this change.
@@ -10012,32 +10012,36 @@ function UI.versionRow(trailing, trailingW)
 
   ImGui.PushFont(ctx, FONT, K.FONT_SMALL)
   local vers, pw = UI.versionsOfType(list, curType), {}
-  local pillsW = 0
   for i, v in ipairs(vers) do
     pw[i] = math.max(34, ImGui.CalcTextSize(ctx, 'v' .. tostring(v.version_number or '?')) + 20)
-    pillsW = pillsW + pw[i] + (i > 1 and 6 or 0)
   end
   ImGui.PopFont(ctx)
 
-  -- Track choice: the segmented switch while it fits on the line with the
-  -- pills and the upload button; a dropdown when it does not (five tracks plus
-  -- mixes ran to three lines in the first draft).
+  -- Layout (the founder, 2026-12-09, after trying it in a narrow docker):
+  -- ALWAYS two lines. Line 1: the track on the left (its name, the switch, or
+  -- a dropdown) and "Upload" on the right. Line 2: the versions, the whole
+  -- width. One rule at every width -- before, the row put everything on one
+  -- line when it fit and fell apart in three different ways when it did not
+  -- (button over v3, button on a line of its own, pills at two heights).
+  local trailW = (trailing and trailingW) and (trailingW + 12) or 0
+  -- Track choice: the segmented switch while it fits beside the button, a
+  -- dropdown when it does not (five tracks plus mixes ran to three lines in
+  -- the first draft).
   local swW, useCombo = 0, false
-  local trailW0 = (trailing and trailingW) and (trailingW + 12) or 0
   if showSwitch then
     swW = UI.segmentedMinW(labels) + 4 * #labels
-    if swW + 12 + pillsW + trailW0 > availT then
+    if swW + trailW > availT then
       useCombo = true
       local widest = 0
       for _, l in ipairs(labels) do
         local tw = ImGui.CalcTextSize(ctx, l)
         if tw > widest then widest = tw end
       end
-      swW = math.min(availT, widest + 44)
+      swW = math.max(60, math.min(availT - trailW, widest + 44))
     end
   end
-  -- One track: its name as a quiet label in front of the pills, so the row
-  -- still says what is open.
+  -- One track: its name as a quiet label where the switch would be, so the
+  -- row still says what is open.
   local single = (not showSwitch) and labels[activeIdx] or nil
   local singleW = 0
   if single then
@@ -10045,11 +10049,11 @@ function UI.versionRow(trailing, trailingW)
     singleW = ImGui.CalcTextSize(ctx, single) + 10
     ImGui.PopFont(ctx)
   end
-  local trailW = (trailing and trailingW) and (trailingW + 12) or 0
-  local leftW  = singleW + swW + ((swW > 0 and #vers > 0) and 12 or 0) + pillsW
-  local oneRow = leftW + trailW <= availT
-  local paired = trailing and trailingW and (leftW + trailW <= availT or swW + trailW <= availT)
+  local paired = trailing and trailingW and (singleW + swW + trailW <= availT) or false
 
+  -- The top of the row, read BEFORE the track is drawn: the upload button
+  -- goes back up to it (read after the switch it was the line under it).
+  local rowY0 = ImGui.GetCursorPosY(ctx)
   if swW > 0 and useCombo then
     ImGui.SetNextItemWidth(ctx, swW)
     local fp = ImGui.StyleVar_FramePadding and ImGui.StyleVar_FramePadding()
@@ -10067,20 +10071,38 @@ function UI.versionRow(trailing, trailingW)
       ImGui.EndCombo(ctx)
     end
     if fp then ImGui.PopStyleVar(ctx, 1) end
-    if oneRow and #vers > 0 then ImGui.SameLine(ctx, 0, 12) end
   elseif swW > 0 then
     local p2 = UI.segmented('##cpvtype', labels, activeIdx, swW, off)
     if p2 then pick = p2 end
-    if oneRow and #vers > 0 then ImGui.SameLine(ctx, 0, 12) end
-  end
-  local function pills()
+  elseif single then
+    -- The name sits on the centre line of the button beside it.
+    ImGui.SetCursorPosY(ctx, rowY0 + (K.SEG_H - UI.lineH()) / 2)
     ImGui.PushFont(ctx, FONT, K.FONT_SMALL)
-    local avail = math.min(ImGui.GetContentRegionAvail(ctx), rowX0 + availT - ImGui.GetCursorPosX(ctx))
-    local used = 0
+    ImGui.TextDisabled(ctx, single)
+    ImGui.PopFont(ctx)
+  end
+  if paired then
+    ImGui.SameLine(ctx)
+    ImGui.SetCursorPosX(ctx, rowX0 + availT - trailingW)
+    ImGui.SetCursorPosY(ctx, rowY0)
+    trailing()
+  end
+  -- Line 2: the versions, from the left edge of the row, wrapping as needed.
+  -- Every pill of a line on one y, set by hand: SameLine goes back to where
+  -- the line STARTED, which is not always where the first pill sits.
+  if #vers > 0 then
+    ImGui.SetCursorPosX(ctx, rowX0)
+    ImGui.PushFont(ctx, FONT, K.FONT_SMALL)
+    local full = math.min(ImGui.GetContentRegionAvail(ctx), availT)
+    local used, lineY = 0, ImGui.GetCursorPosY(ctx)
     for i, v in ipairs(vers) do
       if i > 1 then
-        if used + 6 + pw[i] <= avail then ImGui.SameLine(ctx, 0, 6); used = used + 6 + pw[i]
-        else used = pw[i] end
+        if used + 6 + pw[i] <= full then
+          ImGui.SameLine(ctx, 0, 6); ImGui.SetCursorPosY(ctx, lineY); used = used + 6 + pw[i]
+        else
+          used = pw[i]; lineY = ImGui.GetCursorPosY(ctx)
+          ImGui.SetCursorPosX(ctx, rowX0)
+        end
       else used = pw[i] end
       if UI.pill('##cpv_' .. tostring(v.id), 'v' .. tostring(v.version_number or '?'),
                  cur and cur.id == v.id, pw[i], K.SEG_H) then
@@ -10088,39 +10110,6 @@ function UI.versionRow(trailing, trailingW)
       end
     end
     ImGui.PopFont(ctx)
-  end
-  local rowY0 = ImGui.GetCursorPosY(ctx)
-  if single then
-    local y = ImGui.GetCursorPosY(ctx)
-    ImGui.SetCursorPosY(ctx, y + (K.SEG_H - UI.lineH()) / 2)
-    ImGui.PushFont(ctx, FONT, K.FONT_SMALL)
-    ImGui.TextDisabled(ctx, single)
-    ImGui.PopFont(ctx)
-    ImGui.SameLine(ctx, 0, 10)
-    ImGui.SetCursorPosY(ctx, y)
-  end
-  if oneRow then
-    if #vers > 0 then pills() end
-    if paired then
-      ImGui.SameLine(ctx)
-      ImGui.SetCursorPosX(ctx, rowX0 + availT - trailingW)
-      ImGui.SetCursorPosY(ctx, rowY0)
-      trailing()
-    end
-  else
-    if paired and swW > 0 then
-      ImGui.SameLine(ctx)
-      ImGui.SetCursorPosX(ctx, rowX0 + availT - trailingW)
-      ImGui.SetCursorPosY(ctx, rowY0)
-      trailing()
-    end
-    if #vers > 0 then pills() end
-    if paired and swW == 0 then
-      ImGui.SameLine(ctx)
-      ImGui.SetCursorPosX(ctx, rowX0 + availT - trailingW)
-      ImGui.SetCursorPosY(ctx, rowY0)
-      trailing()
-    end
   end
   if pick and types[pick] and types[pick] ~= curType then
     UI.switchVersion(UI.newestOfType(list, types[pick]))
@@ -11982,7 +11971,12 @@ function UI.upload()
   local rgnRows = UI.rgnRows(p)
   local hasRegions = (rgnRows and #rgnRows > 0) or state.mixJob ~= nil
   if not hasRegions then state.upTab = 'song' end
-  if state.mixJob ~= nil then state.upTab = 'regions' end
+  -- Held on "Region render" only while a run is going or waits for "Try
+  -- again". A FINISHED run (phase 'done') stays in state.mixJob for its result
+  -- line, and pinning the tab on it made "Single render" do nothing after any
+  -- region upload (video of the founder, 2026-12-09).
+  local mixHeld = state.mixJob ~= nil and (UI.mixBusy() or state.mixJob.phase == 'stopped')
+  if mixHeld then state.upTab = 'regions' end
   local onRegions = hasRegions and state.upTab == 'regions'
 
   -- Heading: back symbol, then "Title -> Track vN" (or "-> regions").
@@ -11998,14 +11992,45 @@ function UI.upload()
     ImGui.SetCursorPosY(ctx, y + (K.BTN_H - UI.lineH()) / 2)
     local tail = onRegions and '  \u{2192}  one version per region'
       or ('  \u{2192}  ' .. (sent and (u.sentVersion or UI.uploadTargetVersion()) or UI.uploadTargetVersion()))
-    local roomT = ImGui.GetContentRegionAvail(ctx) - (ImGui.CalcTextSize(ctx, tail) or 0)
-    ImGui.Text(ctx, UI.ellipsisMid(UI.songTitel(p), math.max(roomT, 40)) .. tail)
-    ImGui.PopFont(ctx)
+    local title = UI.songTitel(p)
+    local room  = ImGui.GetContentRegionAvail(ctx)
+    -- Narrow docker (screenshot from a customer, 2026-12-09): the title was
+    -- cut down to "W...)" so that the target fit beside it. The title is what
+    -- says which song this is: when both do not fit, it gets a line of its
+    -- own (cut in the middle only if even that is too short) and the target
+    -- goes small underneath. Always one line or exactly two, never free
+    -- wrapping, and once split it stays split until there is clearly room
+    -- again -- a heading whose height follows the scrollbar starts a loop.
+    local need = ImGui.CalcTextSize(ctx, title .. tail) or 0
+    if state.upHeadSplit then
+      if need + 24 <= room then state.upHeadSplit = false end
+    elseif need > room then
+      state.upHeadSplit = true
+    end
+    if not state.upHeadSplit then
+      ImGui.Text(ctx, title .. tail)
+      ImGui.PopFont(ctx)
+    else
+      local x = ImGui.GetCursorPosX(ctx)
+      ImGui.Text(ctx, UI.ellipsisMid(title, math.max(room, 40)))
+      ImGui.PopFont(ctx)
+      ImGui.SetCursorPosX(ctx, x)
+      ImGui.PushFont(ctx, FONT, K.FONT_SMALL)
+      ImGui.PushStyleColor(ctx, ImGui.Col_Text(), CP_COLORS.textDim)
+      local t2 = tail:gsub('^%s+', '')
+      ImGui.Text(ctx, UI.ellipsisEnd(t2, math.max(room, 40)))
+      ImGui.PopStyleColor(ctx)
+      ImGui.PopFont(ctx)
+    end
     ImGui.Dummy(ctx, 0, 6)
   end
   if hasRegions then
     local t = UI.tabs('##uptab', { 'Single render', 'Region render' }, onRegions and 2 or 1)
-    if t and not (busy or UI.mixBusy()) then state.upTab = (t == 2) and 'regions' or 'song' end
+    if t and not (busy or mixHeld) then
+      state.upTab = (t == 2) and 'regions' or 'song'
+      -- Leaving a finished run: its result is said, the next render starts clean.
+      if t == 1 and state.mixJob and state.mixJob.phase == 'done' then state.mixJob = nil end
+    end
     onRegions = state.upTab == 'regions'
   end
   if onRegions then

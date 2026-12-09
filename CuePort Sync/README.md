@@ -258,10 +258,11 @@ it twice to remove.
   **In the picker** a row is the song's title and nothing else; a click opens
   it on the track that is handed over (the newest version of it), or on
   whatever there is when that track is still empty. **In the production card**, above the waveform,
-  both kinds are always shown as a switch — it is what says which kind you are
-  looking at, so it is there even when there is only one, and the kind a
-  production has nothing of is dim and cannot be pressed. Under it, the versions
-  of the open kind as a row of pills with the open one filled in. Everything
+  the first line holds the track on the left and **Upload** on the right: the
+  track's name when there is only one, otherwise a switch (a dropdown when the
+  window is narrow), where a track with nothing in it yet is dim and cannot be
+  pressed. The line below holds the versions of the open track as a row of
+  pills with the open one filled in. Everything
   reads left to right the way it was made: *Instrumental* before *Mix Master*,
   `v1 v2 v3` oldest first. Under them, when CuePort sends it, the studio's
   note on the open version and a small badge for each approval ("Approved by
@@ -734,7 +735,7 @@ luacheck "CuePort Sync/cueport_sync.lua"   # 0 warnings is the baseline
 lua5.4 test/test-ab-lifecycle.lua       # 375 assertions on the A/B, version, comment, marker, artwork and logout lifecycles
 lua5.4 test/test-visibility.lua         # 25 assertions: never running-but-unreachable, the startup switch, the window after a restart
 lua5.4 test/test-docking.lua            # 48 assertions: dock state, the control, window sizing, no title bar
-lua5.4 test/test-ui-balance.lua         # 3730 assertions: every screen leaves ImGui's stacks clean
+lua5.4 test/test-ui-balance.lua         # 3801 assertions: every screen leaves ImGui's stacks clean
 lua5.4 test/test-narrow.lua             # 87 assertions: nothing is wider than the window
 lua5.4 test/test-update.lua             # 119 assertions: version compare, the three pre-replace checks, both install routes, restart
 lua5.4 test/test-render.lua             # 315 assertions: the render pass, the settings borrowed and put back, the upload page, render & upload in one press, a dropped connection
