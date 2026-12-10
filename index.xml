@@ -57,11 +57,17 @@ MIT licensed. The full text, the third-party notices and a list of everything th
 }</description>
         <link rel="website">https://cueport.app</link>
       </metadata>
-      <version name="1.47.1" author="CuePort" time="2026-12-09T15:30:41Z">
+      <version name="1.47.2" author="CuePort" time="2026-12-10T00:00:00Z">
         <changelog><![CDATA[
 CuePort Sync 1.47.0
 
 Only one version is listed here, and it is the one that is really on the server. Older builds are not kept, so listing them would offer downloads that cannot be delivered.
+
+NEW IN 1.47.2
+
+Fixed: Reaper could ask for a missing "CuePort A-B/cueport_ab_....flac" when a project was opened again. Saving right after loading the A/B reference, and then switching versions (also the automatic switch after Render & upload) or pressing Remove, deleted the reference audio although the saved project still pointed at it. The script now reads the project files in the folder before it deletes anything: as long as one of them names the file, it stays, and it is cleaned up once the project has been saved without the reference. Other versions of the song saved into the same folder count too.
+
+If you still get the question for an older project, choose Ignore: the leftover reference track is removed by the script, nothing of your work is lost.
 
 NEW IN 1.47.1
 

@@ -1,5 +1,5 @@
 -- @description CuePort Sync
--- @version 1.47.1
+-- @version 1.47.2
 -- @author CuePort
 -- @website https://cueport.app
 -- @about
@@ -88,7 +88,7 @@
 
 local K = {}
 
-K.VERSION            = '1.47.1'
+K.VERSION            = '1.47.2'
 -- CuePort's own API address. Until v1.38 the script talked to the older
 -- workers.dev address of the same service; that one stays up for copies of the
 -- script that have not updated yet, so nobody is cut off by this change.
@@ -2806,6 +2806,51 @@ function AB.scheduleOrphanDelete(path)
   setGlobalExt(K.AB_ORPHAN_KEY, json.encode({ path = path, proj = projfn or '' }))
 end
 
+-- Does a project file on disk still name this reference audio? Asked right
+-- before a delete, because noticing a save is not enough: adding the hidden
+-- track does not mark the project dirty, so a Cmd+S straight after loading A/B
+-- writes the track into the .rpp while the project goes from clean to clean --
+-- and nothing here sees a save (measured in Reaper 7.84, 2026-12-10). Deleting
+-- the file then left the .rpp asking for it on the next open.
+-- Read: the open project's own file, and every .rpp beside the "CuePort A-B"
+-- folder -- versions of a song saved with "Save as" into the same folder share
+-- that folder and so the file. Not Reaper's backups (.rpp-bak, Backups/):
+-- Reaper writes one on every save by default, so counting them would keep every
+-- reference ever saved for good. An old backup opened later asks for the file
+-- at worst, and "Ignore" is harmless -- the script sweeps the track out.
+-- Returns two flags: named by the open project's file, named by another one.
+function AB.namedOnDisk(path)
+  local name = baseNameOf(path)
+  if name == '' then return false, false end
+  local _, projfn = r.EnumProjects(-1, '')
+  projfn = projfn or ''
+  local files, seen = {}, {}
+  local function add(f)
+    if f ~= '' and not seen[f] then seen[f] = true; files[#files+1] = f end
+  end
+  add(projfn)
+  local dir = dirNameOf(path)
+  if baseNameOf(dir) == K.AB_DIR_NAME then
+    local pdir = dirNameOf(dir)
+    r.EnumerateFiles(pdir, -1)   -- Reaper caches the listing; see Rnd.clearTargets
+    local i = 0
+    while true do
+      local fn = r.EnumerateFiles(pdir, i)
+      if not fn then break end
+      if fn:lower():match('%.rpp$') then add(pdir .. pathSep() .. fn) end
+      i = i + 1
+    end
+  end
+  local current, other = false, false
+  for _, f in ipairs(files) do
+    local body = readFile(f)
+    if body and body:find(name, 1, true) then
+      if f == projfn then current = true else other = true end
+    end
+  end
+  return current, other
+end
+
 -- Blocking download of the active version's audio to destPath via curl.
 -- Returns ok(bool), err(string|nil).
 function AB.download(destPath)
@@ -3004,13 +3049,16 @@ function AB.remove(keepAudio)
   end
   AB.setMasterMuted(false)
   if state.ab.tempPath then
-    if state.ab.persisted or keepAudio then
+    -- A save the loop did not notice still counts: ask the files themselves.
+    local inOwn, inOther = AB.namedOnDisk(state.ab.tempPath)
+    local inProject = state.ab.persisted or inOwn
+    if inProject or inOther or keepAudio then
       AB.scheduleOrphanDelete(state.ab.tempPath)
       -- The .rpp still lists the track we just removed → make sure the user's
       -- next save writes a project without it. Only when it really is in there:
       -- dirtying a project the reference was never saved into would put a
       -- "save changes?" in the way of a plain script quit.
-      if tr and state.ab.persisted then r.MarkProjectDirty(0) end
+      if tr and inProject then r.MarkProjectDirty(0) end
     else
       AB.deleteAudioFile(state.ab.tempPath)
     end
@@ -3061,7 +3109,10 @@ function AB.onProjectSaved()
   if not ok or type(parsed) ~= 'table' then setGlobalExt(K.AB_ORPHAN_KEY, ''); return end
   local _, projfn = r.EnumProjects(-1, '')
   if (parsed.proj or '') ~= (projfn or '') then return end  -- a different project saved
-  AB.deleteAudioFile(parsed.path)
+  -- Another version of the song in the same folder (or a backup) may still
+  -- name it: then it is that project's media now, and it stays.
+  local inOwn, inOther = AB.namedOnDisk(parsed.path)
+  if not (inOwn or inOther) then AB.deleteAudioFile(parsed.path) end
   setGlobalExt(K.AB_ORPHAN_KEY, '')
 end
 

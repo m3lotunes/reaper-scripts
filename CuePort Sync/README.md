@@ -687,9 +687,14 @@ keep running the old version until the next time Reaper starts.
   1. the audio is written to `<project dir>/CuePort A-B/cueport_ab_<version
      id>.<ext>` (shared cache under the resource path for projects that have
      never been saved), not to a temp file that gets cleaned up;
-  2. removing the reference only deletes that audio when no save has captured
+  2. removing the reference only deletes that audio when no project file names
      it — otherwise the file is kept and dropped after the project has been
-     saved again without the track;
+     saved again without the track. "Names it" is read from the `.rpp` files in
+     the project folder themselves, not only from a save the script saw: adding
+     the hidden track does not mark the project dirty, so a save right after
+     loading A/B goes from clean to clean and is invisible to the script. Other
+     `.rpp` files in the same folder (versions saved with "Save as") count too;
+     Reaper's backups do not, since Reaper writes one on every save;
   3. a reference track whose `P_EXT:cueport_ab_ref` stamp is from another run
      is a leftover from such a save — it is removed on load and the master
      mute is restored from the `ab_master_muted` project flag.
@@ -732,7 +737,7 @@ script that refuses to publish unless every one of them is green:
 
 ```sh
 luacheck "CuePort Sync/cueport_sync.lua"   # 0 warnings is the baseline
-lua5.4 test/test-ab-lifecycle.lua       # 375 assertions on the A/B, version, comment, marker, artwork and logout lifecycles
+lua5.4 test/test-ab-lifecycle.lua       # 386 assertions on the A/B, version, comment, marker, artwork and logout lifecycles
 lua5.4 test/test-visibility.lua         # 25 assertions: never running-but-unreachable, the startup switch, the window after a restart
 lua5.4 test/test-docking.lua            # 48 assertions: dock state, the control, window sizing, no title bar
 lua5.4 test/test-ui-balance.lua         # 3801 assertions: every screen leaves ImGui's stacks clean
